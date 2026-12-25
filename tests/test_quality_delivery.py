@@ -823,6 +823,51 @@ def test_fresh_hook_then_generated_edited_target_uses_session_scope(
         timeout=45,
     )
     assert installed.returncode == 0, installed.stdout + installed.stderr
+    skill_directory = ".agents" if provider == "codex" else ".claude"
+    assert (repo / skill_directory / "skills/concise-logs/SKILL.md").is_file()
+    if provider == "codex":
+        blocked = subprocess.run(
+            [
+                "bash",
+                str(repo / "vibe_scripts/codex/agent-verify.sh"),
+                "capture",
+                "--label",
+                "probe",
+                "--",
+                "ruff",
+                "check",
+                "--fix",
+                ".",
+            ],
+            cwd=repo,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert blocked.returncode == 2
+        assert "BLOCKED:" in blocked.stdout
+    else:
+        blocked = subprocess.run(
+            [
+                "bash",
+                str(repo / "vibe_scripts/claude/agent-verify.sh"),
+                "capture",
+                "--label",
+                "probe",
+                "--",
+                "git",
+                "add",
+                ".",
+            ],
+            cwd=repo,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert blocked.returncode == 2
+        assert "BLOCKED:" in blocked.stdout
     quality_flags = ["--yes", "--no-install", "--no-fix"] if provider == "codex" else []
     generated = subprocess.run(
         ["bash", str(root / helper / platform / "part2.sh"), "--wire", *quality_flags],
@@ -924,7 +969,7 @@ def test_fresh_hook_then_generated_edited_target_uses_session_scope(
     )
     assert not any(step["label"] == "lint-shellcheck-edited" for step in steps)
     assert "lint-shellcheck-edited" not in checked.stdout
-    assert "summary log (read first):" in checked.stdout
+    assert "summary log (if needed):" in checked.stdout
 
 
 def test_infrastructure_stop_errors_end_repeated_continuation(tmp_path):

@@ -591,16 +591,20 @@ ensure_parent_dir() {
 	mkdir -p "$dir"
 }
 
+resource_writable() {
+	local ownership_helper="$INSTALLER_DIR/../../templates/vibe_scripts/managed-install.py"
+	[[ -f "$ownership_helper" ]] || ownership_helper="$INSTALLER_DIR/../templates/vibe_scripts/managed-install.py"
+	python3 "$ownership_helper" resource-writable --provider codex --path "$1"
+}
+
 write_file() {
 	local path="$1"
 	local content="$2"
 	local mode="${3:-0644}"
 	case "$path" in
-	agent/codex/usage.md | agent/codex/evaluation.json | agent/codex/procedures.md)
+	AGENTS.md | agent/codex/usage.md | agent/codex/evaluation.json | agent/codex/procedures.md)
 		if [[ "$REFRESH_MANAGED" == "1" ]]; then
-			local ownership_helper="$INSTALLER_DIR/../../templates/vibe_scripts/managed-install.py"
-			[[ -f "$ownership_helper" ]] || ownership_helper="$INSTALLER_DIR/../templates/vibe_scripts/managed-install.py"
-			if ! python3 "$ownership_helper" resource-writable --provider codex --path "$path"; then
+			if ! resource_writable "$path"; then
 				warn "Preserving custom workflow resource: $path"
 				return 0
 			fi
@@ -725,6 +729,9 @@ for arg in sys.argv[1:]:
                 continue
             for hook in hooks:
                 if isinstance(hook, dict) and script in str(hook.get("command", "")):
+                    if not (hook.get("statusMessage") or "").strip():
+                        hook["statusMessage"] = f"Ponytail: {event}"
+                        changed = True
                     next_command = command(event, script)
                     if hook.get("command") != next_command:
                         hook["command"] = next_command
@@ -1517,16 +1524,20 @@ if hooks_file.is_file():
     command = 'root="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0; hook="$root/.agents/skills/impeccable/scripts/hook.mjs"; [ -f "$hook" ] || exit 0; exec node "$hook"'
     relative_commands = {f'node "{marker}"', f'[ ! -f "{marker}" ] || node "{marker}"'}
     changed = False
-    for groups in data.get("hooks", {}).values():
+    for event, groups in data.get("hooks", {}).items():
         if not isinstance(groups, list):
             continue
         for group in groups:
             if not isinstance(group, dict):
                 continue
             for handler in group.get("hooks", []):
-                if isinstance(handler, dict) and handler.get("command") in relative_commands:
-                    handler["command"] = command
-                    changed = True
+                if isinstance(handler, dict) and handler.get("command") in relative_commands | {command}:
+                    if not (handler.get("statusMessage") or "").strip():
+                        handler["statusMessage"] = f"Impeccable: {event}"
+                        changed = True
+                    if handler["command"] != command:
+                        handler["command"] = command
+                        changed = True
     if changed:
         hooks_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 PY
@@ -2028,6 +2039,10 @@ create_agent_files() {
 
 Use this repository with minimal, verifiable changes.
 
+For release comparisons use the release-consistency skill. Report local changes, tested bytes and each declared target separately. Follow the project's release procedure and obtain authorization before changing a target.
+
+Use the concise-logs skill when creating scripts, running verbose checks, or reading logs. Preserve complete logs; use inline results first, then saved summaries and targeted context only when needed.
+
 ## Required working priorities
 
 These are the authoritative project workflow priorities for every model and
@@ -2137,7 +2152,8 @@ Before running a quality command, read `/agent/codex/procedures.md` for the mand
 
 Before final answer:
 - Read `/agent/codex/procedures.md` and complete its diff, manifest, review and verification requirements.
-- Report changed files, checks, blockers and remaining risks. Never stage automatically.
+- Review pre-existing edits in the cumulative `git-add.txt`. Use `:(top,literal)` paths and give the user `git add --pathspec-from-file=git-add.txt`. Do not stage automatically.
+- Report changed files, checks, blockers and remaining risks.
 
 Session logging:
 - Append each user query to `notes/queries.md` with the current date and keep prior entries intact.
@@ -2165,7 +2181,7 @@ EOF_AGENTS
 	IFS= read -r -d '' procedures_md <<'EOF_QUALITY_PROCEDURES' || :
 # Quality and delivery procedures
 
-Read the linked `.summary.log` first. It contains bounded diagnostics, status,
+Use the inline result first. Read the linked `.summary.log` only when the result is insufficient. It contains bounded diagnostics, status,
 duration and the full-log path. Open only the relevant section of a full log
 when the summary is insufficient; never concatenate full logs into agent context.
 
@@ -2221,12 +2237,12 @@ Other workflow commands keep their existing purpose:
 | `make -f vibe_scripts/codex/Makefile skills-update` | Refresh managed skills only when the user requests it or an installer explicitly allows it. |
 
 Before final answer:
-- After code changes, create or replace `git-add.txt` at the repository root. Inspect each candidate diff and include only files necessary for the intended change: source, relevant tests, required configuration, documentation and requested assets. Include additions, modifications and deletions, and both paths for renames. Never fill the list blindly from all Git status output.
-- Save reviewed pathspecs with `python3 vibe_scripts/codex/write-git-add.py < /path/to/reviewed-manifest.txt`. This writes git-add.txt and a timestamped copy under notes/git-add-history/, preserving the previous recommendation. Exclude history from staging.
+- After code changes, update the cumulative `git-add.txt` at the repository root. Inspect each candidate diff and include only files necessary for the intended change: source, relevant tests, required configuration, documentation and requested assets. Include additions, modifications and deletions, and both paths for renames. Never fill the list blindly from all Git status output.
+- Save reviewed pathspecs with `python3 vibe_scripts/codex/write-git-add.py < /path/to/reviewed-manifest.txt`. The writer retains unchanged pending files across tasks and drops clean or fully staged paths. Reconcile omissions and review the entire result. Run `python3 vibe_scripts/codex/write-git-add.py --check` before previewing. Keep snapshots and review state in `notes/git-add-history/` out of staging.
 - Exclude ignored files, secrets, local agent settings, session notes, logs, backups, caches, installed dependencies, build output, temporary screenshots/reports and the manifest itself. Include package manifests only for intentional package configuration changes, and lockfiles only when required by intentional dependency or toolchain changes; requested deliverables and fixtures may be included after review.
 - Write one repository-relative path per line prefixed with `:(top,literal)`. Use Git C-style quoting for quotes, backslashes or newlines in filenames. Do not list directories or add comments. Leave the file empty when there is nothing to stage.
 - Manifest review is mandatory, even for small tasks. Read the complete staged and unstaged diffs for every candidate, and the full contents of new files; truncated output, filenames, status summaries and passing tests are not sufficient. Inspect binary assets with a suitable viewer or omit them. Check for secrets, private data, debug leftovers and unintended deletions, permissions, symlinks or submodule changes. Record each path's purpose and review evidence in session notes without copying secrets.
-- Check that required companion source, tests, configuration and assets are included or already committed. Do not publish a partial dependent change as ready to stage. Exclude uncertain, unreviewed or mixed-scope files and any changes that depend on them; report the excluded paths and reasons. Never retain entries from an earlier manifest without reviewing them again.
+- Check that required companion source, tests, configuration and assets are included or already committed. Do not publish a partial dependent change as ready to stage. Exclude uncertain, unreviewed or mixed-scope files and any changes that depend on them; report the excluded paths and reasons. Recheck every carried file and its dependencies. Review changed or legacy entries again before resubmitting them. Never import history blindly.
 - After the final edit and formatting pass, validate every entry against the repository root: an explicit changed file path, no duplicates, directories, ignored paths, traversal or wildcard matching. For a nonempty list, preview `git add --dry-run --pathspec-from-file=git-add.txt` and reconcile every selected addition, modification and deletion with the reviewed list. Stop on errors or unexpected paths. A preview validates selection, not contents; separately disclose existing staged changes. Have the final reviewer check the manifest and evidence. Later file changes invalidate its review.
 - Give the user `git add --pathspec-from-file=git-add.txt` to run from the repository root. Do not stage automatically. Staging includes pre-existing edits within listed files. Omit files containing unrelated edits and identify them separately for manual hunk review; never discard those edits.
 - Immediately below that command in the final reply, review every file listed in `git-add.txt`: give its exact path, what changed, and why it is needed for this task. Describe these as files selected for staging, and report excluded files and reasons separately. List one file per line with its own explanation; never group multiple file paths on one line.
@@ -2272,6 +2288,8 @@ EOF_AGENT_INDEX
 	commands_md=$(
 		cat <<'EOF_COMMANDS'
 # Repository commands for agents
+
+Run `./vibe_scripts/codex/agent-verify.sh release status` for an offline comparison. See `agent/codex/release.md` for configuration, manifest, compare and verify.
 
 Prefer existing project commands. These standard targets should exist after bootstrap:
 
@@ -3121,6 +3139,11 @@ EOF_WIKI_SCRIPT
 
 create_skill_sync_script() {
 	local src
+	if [[ "$REFRESH_MANAGED" == "1" || "$FORCE" != "1" ]] &&
+		! resource_writable "vibe_scripts/codex/sync-skills.py"; then
+		warn "Preserving custom skill checker: vibe_scripts/codex/sync-skills.py"
+		return 0
+	fi
 	for src in "$HELPER_ROOT/templates/vibe_scripts/sync-skills.py" "$HELPER_ROOT/../templates/vibe_scripts/sync-skills.py"; do
 		if [[ -f "$src" ]]; then
 			if [[ "$DRY_RUN" == "1" ]]; then

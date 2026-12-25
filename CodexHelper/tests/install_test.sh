@@ -496,22 +496,18 @@ EOF_SHELLCHECK
 
 	python3 "$ROOT/tests/assert_quality_selection.py" "$tmp" codex shell
 
-	mkdir -p "$tmp/.cache" "$tmp/src" "$tmp/skills/example" "$tmp/tools/ai-marketing-skills/eval"
-	printf 'const app = true;\n' >"$tmp/src/app.ts"
+	mkdir -p "$tmp/src" "$tmp/skills/example" "$tmp/tools/ai-marketing-skills/eval"
 	printf 'const untouched = true;\n' >"$tmp/untouched.ts"
 	git -C "$tmp" add untouched.ts
 	git -C "$tmp" -c user.email=test@example.invalid -c user.name=VibeHelper commit -q -m 'unchanged fixture'
-	printf 'const skill = true;\n' >"$tmp/skills/example/skill.ts"
-	printf 'const evalFile = true;\n' >"$tmp/tools/ai-marketing-skills/eval/run-eval.ts"
-	printf '%s\n' \
-		'src/app.ts' \
-		'skills/example/skill.ts' \
-		'tools/ai-marketing-skills/eval/run-eval.ts' \
-		>"$tmp/.cache/codex-edited-files.txt"
 	cat >"$tmp/package.json" <<'EOF_PACKAGE'
 {"scripts":{"typecheck":"echo whole-project-typecheck-ran >&2; exit 99"}}
 EOF_PACKAGE
-	if edited_output="$(cd "$tmp" && python3 vibe_scripts/codex/agent-check-edited.py --json 2>&1)"; then
+	(cd "$tmp" && python3 vibe_scripts/codex/quality-hook.py --provider codex --event SessionStart <<<'{"session_id":"smoke"}')
+	printf 'const app = true;\n' >"$tmp/src/app.ts"
+	printf 'const skill = true;\n' >"$tmp/skills/example/skill.ts"
+	printf 'const evalFile = true;\n' >"$tmp/tools/ai-marketing-skills/eval/run-eval.ts"
+	if edited_output="$(cd "$tmp" && CODEX_THREAD_ID=smoke python3 vibe_scripts/codex/agent-check-edited.py --json 2>&1)"; then
 		echo "Codex edited-file checker falsely passed without the required Biome tool" >&2
 		printf '%s\n' "$edited_output" >&2
 		return 1

@@ -27,7 +27,16 @@ def desired(provider):
             {
                 "matcher": matcher,
                 "hooks": [
-                    {"type": "command", "command": command(provider), "timeout": 200}
+                    {
+                        "type": "command",
+                        "command": command(provider),
+                        "timeout": 200,
+                        "statusMessage": (
+                            "Starting project memory watcher"
+                            if event == "SessionStart"
+                            else "Releasing project memory session"
+                        ),
+                    }
                 ],
             }
         ]
@@ -51,12 +60,20 @@ def legacy_commands(root):
 
 def update_hooks(hooks, root, provider, install=True, cleanup=False):
     result = copy.deepcopy(hooks)
+    names = {}
     for event, groups in result.items():
         if not isinstance(groups, list):
             continue
         retained = []
         for group in groups:
             original = group.get("hooks", [])
+            for hook in original:
+                if (
+                    hook.get("command")
+                    in {command(provider), cleanup_command(provider)}
+                    and (hook.get("statusMessage") or "").strip()
+                ):
+                    names[event, hook.get("command")] = hook["statusMessage"]
             group["hooks"] = [
                 hook
                 for hook in original
@@ -79,10 +96,17 @@ def update_hooks(hooks, root, provider, install=True, cleanup=False):
                         "type": "command",
                         "command": cleanup_command(provider),
                         "timeout": 10,
+                        "statusMessage": "Cleaning expired VibeHelper caches",
                     }
                 ],
             }
         )
+    for event, groups in result.items():
+        if isinstance(groups, list):
+            for group in groups:
+                for hook in group.get("hooks", []):
+                    if (event, hook.get("command")) in names:
+                        hook["statusMessage"] = names[event, hook.get("command")]
     return result
 
 
@@ -145,7 +169,18 @@ def configure(path, root, provider, install=True, cleanup=False):
         return match[0]
 
     text = re.sub(pattern, remove, original, flags=re.DOTALL)
-    for event, groups in update_hooks({}, root, provider, install, cleanup).items():
+    for event in update_hooks({}, root, provider, install, cleanup):
+        groups = expected["hooks"][event]
+        groups = [
+            group
+            for group in groups
+            if any(
+                hook.get("command") in {command(provider), cleanup_command(provider)}
+                for hook in group.get("hooks", [])
+            )
+        ]
+        if not groups:
+            continue
         text = (
             text.rstrip() + "\n\n" + "".join(render(event, group) for group in groups)
         )

@@ -34,6 +34,16 @@ covers 26 active installer, helper, and test scripts in the working tree:
 Generated local `.codex` snapshots and ignored legacy hook templates are
 distinguished from the sources used by the installers.
 
+## Release checks added after this audit
+
+The dual-provider test in `tests/test_release_install.py` runs both macOS and WSL
+installer scripts with temporary homes and substitute external tools. It
+checks the preview, generated instructions, skill discovery files, identical
+offline results, repeated managed refresh and cleanup. It also checks that a
+custom skill, a custom hook file, the project Makefile, CI, configuration
+and previous release record survive. These are simulated installations.
+Live provider activation, real servers and native WSL remain untested.
+
 ## OmniRoute coverage added after this audit
 
 | Behavior | Codex macOS | Codex WSL | Claude macOS | Claude WSL |

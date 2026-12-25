@@ -11,9 +11,16 @@ import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Any
+
+try:
+    from datetime import UTC
+except ImportError:
+    from datetime import timedelta, timezone
+
+    UTC = timezone(timedelta(0))
 
 ROOT = Path(__file__).resolve().parents[2]
 LOCK_PATH = ROOT / "skills-lock.json"
@@ -348,6 +355,22 @@ def collect_findings(
 ) -> list[Finding]:
     providers = selected_providers(provider)
     findings: list[Finding] = []
+    for current in sorted(providers):
+        helper = "codex" if current == "codex" else "claude"
+        if not (ROOT / "vibe_scripts" / helper).is_dir():
+            continue
+        directory = ".agents" if current == "codex" else ".claude"
+        skill = ROOT / directory / "skills/concise-logs/SKILL.md"
+        present = skill.is_file() and "name: concise-logs" in skill.read_text()
+        findings.append(
+            Finding(
+                "skill",
+                "concise-logs",
+                current,
+                "ok" if present else "missing",
+                "Bundled skill; refresh through the managed installer.",
+            )
+        )
     for name, data in sorted(lock.get("skills", {}).items()):
         for current in sorted(providers):
             finding = inspect_skill(name, data, current)
@@ -384,7 +407,7 @@ def should_update(finding: Finding, force: bool, allow_manual: bool) -> bool:
 def write_checked_timestamp(lock: dict[str, Any]) -> None:
     if not LOCK_PATH.exists():
         return
-    lock["lastChecked"] = datetime.now(timezone.utc).isoformat()
+    lock["lastChecked"] = datetime.now(UTC).isoformat()
     LOCK_PATH.write_text(json.dumps(lock, indent=2) + "\n", encoding="utf-8")
 
 

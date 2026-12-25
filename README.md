@@ -23,6 +23,18 @@ edited files, and trim noisy command output before it reaches the assistant.
 - Existing helper-managed tools can be refreshed without replacing unrelated
   installations.
 
+## Check a release
+
+Ask Codex or Claude Code to use `release-consistency` to compare a build
+with saved evidence. Start with `./vibe_scripts/codex/agent-verify.sh release status`
+or substitute `claude` for `codex`. The [release guide](templates/skills/release-consistency/references/release.md)
+covers setup, examples and report interpretation.
+
+Local-only projects can omit targets. Add production, staging or any other
+target only when it exists. Each target has its own intended release, so a
+local change can be pending while production still matches its record.
+The skill runs offline on request. It never deploys or changes a release gate.
+
 ## What you gain
 
 You spend less time repeating repo context, and future sessions have a place to
@@ -153,8 +165,18 @@ locations, date filters, offline reports and installation details.
 
 ## Stage completed changes
 
-After code changes, agents write `git-add.txt` with the reviewed files for that
-task. Review the diffs, then run from the project root:
+`git-add.txt` keeps reviewed changes across tasks until you stage, commit or
+revert them. Skipping several commits leaves one list to review. From the
+project root, check the saved review and preview the paths before staging.
+For Claude Code, substitute `claude` for `codex` in the script path.
+
+```sh
+python3 vibe_scripts/codex/write-git-add.py --check
+git add --dry-run --pathspec-from-file=git-add.txt
+```
+
+If either command fails, reconcile the list first. Once the preview matches
+the changes you want, run this command.
 
 ```sh
 git add --pathspec-from-file=git-add.txt
@@ -182,10 +204,10 @@ secrets, private data and unintended changes. Required companion files must
 also be reviewed or already committed; incomplete dependent changes stay out.
 Uncertainty means exclusion, with the reason reported to you.
 
-After formatting, agents check exact paths and preview the nonempty list with
-`git add --dry-run --pathspec-from-file=git-add.txt`. The final reviewer checks
-the list and evidence. Any later file edits require a fresh review. Existing
-staged changes are reported separately; this list does not remove them.
+After formatting, agents check the whole list, including earlier changes,
+and preview it with Git. The final reviewer checks the list and evidence.
+Any later edits require a fresh review. Check `git diff --cached` separately
+for files already staged.
 
 Staging still includes every edit in each listed file. Running
 `git add git-add.txt` only stages the manifest.
@@ -280,7 +302,7 @@ enabled; graphs, logs and reports are created when their commands or hooks run.
 | `agent/<provider>/` | `index.md`, `commands.md`, `coding-rules.md`, `context-strategy.md`, `procedures.md`, `verify.md`, `omniroute.md`, `usage.md` and `evaluation.json`; Codex also receives `llm-council.md`. |
 | `codebase-wiki/` | `index.md`, `architecture.md`, `testing.md`, `conventions.md`, `known-issues.md` and `risky-areas.md` for durable project knowledge. |
 | `notes/` | `queries.md` and `conversation-log.md`; later, timestamped recommendations in `git-add-history/`. Prior log entries are preserved. |
-| `git-add.txt` | The agent's reviewed staging recommendation, created after work; the history writer preserves previous recommendations. Nothing is staged automatically. |
+| `git-add.txt` | Cumulative list of reviewed files still pending at the last update. Staging is manual. |
 | `.codex/` | Project `config.toml`, a reviewable `config-snippet.toml`, and policy, RTK, usage, post-edit and Stop hook scripts under `hooks/`. Controlled by the Codex hook options. |
 | `.claude/` | Merged `settings.local.json`; policy, graph-first, RTK, post-edit and Stop scripts under `hooks/`; `commands/edited-ai.md`, `commands/verify-ai.md` and `commands/wiki-ai.md`. |
 | Provider MCP configuration | Context7, Chrome DevTools and code-review-graph registrations when enabled. Codex uses its TOML configuration; Claude integrations use their selected user/project configuration, including project `.mcp.json`. |
@@ -445,20 +467,31 @@ Unrecognized output and reports too large to display are flagged for review;
 they never fall back to an arbitrary log tail. If the diagnosis needs context,
 read just the relevant section with
 `./vibe_scripts/codex/agent-verify.sh report /path/to/log --context-line 42`.
-This returns five surrounding lines on each side. Agree on a narrower record
+This returns ten surrounding lines on each side. Agree on a narrower record
 when that section is still too large; do not read the whole file by default.
 Use the corresponding Claude helper in Claude projects.
 
 Existing installations can receive only these reporting helpers with
 `python3 templates/vibe_scripts/managed-install.py reporting-refresh --provider codex --root /path/to/project`.
-The managed updater preserves customized files and writes restoration backups.
+The updater backs up the old files and merges guidance without taking ownership
+of project instructions or custom procedures. It leaves custom skill checkers
+in place. Before cleanup of an older installation, keep the reporting backups
+under `.cache/vibehelper-install/` so cleanup can identify earlier ownership
+mistakes. If the backups are missing, review the cleanup preview by hand.
 
-After reviewing staging recommendations, save their literal pathspecs with
+After reviewing the diffs, save the new or re-reviewed literal pathspecs with
 `python3 vibe_scripts/codex/write-git-add.py < /path/to/reviewed-manifest.txt`.
-This updates `git-add.txt` and writes a timestamped copy under
-`notes/git-add-history/`. It also preserves the previous recommendation before
-replacement. History stays local and outside staging; the command never stages
-or commits files.
+The writer merges them with unchanged reviewed files and drops clean or fully
+staged files. Pass empty input (`< /dev/null`) to refresh the list after staging
+or committing. It keeps timestamped copies and local review fingerprints in
+`notes/git-add-history/`. Leave that directory out of commits.
+
+If a file, its staged changes or its base version changes, the next save
+flags it for review and leaves it out until you resubmit it. When upgrading,
+review and resubmit entries from older lists that lack fingerprints. The
+writer never restores files from history by itself. Use `--check` just before
+staging. Git reads the current files, so edits made after the check can still
+be staged.
 
 Generated reports, caches and session logs are excluded from Graphify inputs.
 Use `wiki-ai` only for durable knowledge, review its generated diff, and preserve
@@ -599,10 +632,9 @@ Claude. See [activation steps](#after-install).
 
 ### Reviewed staging handoff
 
-The agent reviews the task's complete diffs and writes explicit paths to
-`git-add.txt`. This avoids handing you a blanket `git add .` that could include
-unrelated work. It previews the selection and explains each file; you run the
-actual staging command.
+The agent reviews the complete diffs for this task and earlier pending work,
+previews the cumulative selection and explains each file. You run the staging
+command.
 
 Example `git-add.txt`:
 
@@ -875,6 +907,10 @@ decision.
 
 Restart Codex or Claude Code in the configured repo so it reloads the new files.
 
+Installer-managed hooks use descriptive `statusMessage` labels. Reruns fill
+missing labels while preserving existing custom names. Custom TOML layouts
+that cannot be updated safely are reported for manual labeling.
+
 For Codex, open `/hooks`, review and trust the project hooks, then start a new
 thread. Hook trust cannot be automated. For Claude Code, restart in the repo
 root so it reloads `CLAUDE.md` and `.claude/settings.local.json`.
@@ -917,3 +953,23 @@ Use `--refresh-managed` to refresh helper files, subject to the
 `--force` still refreshes installed tools through their detected package manager.
 Semgrep integration has been retired; `--security-scan` is unsupported. Existing
 global binaries are left installed. Custom security checks remain project-owned.
+
+## Concise logs
+
+The bundled `concise-logs` skill guides script creation, verbose checks and log
+diagnosis. Both installers add it to the provider's project skills directory;
+`skills-check` reports its presence. Complete evidence stays on disk. Agents use
+the inline result first, then saved summaries and targeted context if needed.
+
+Use normal controlled modes for quality checks. For custom shell or SSH probes:
+
+```sh
+./vibe_scripts/codex/agent-verify.sh capture --label probe --timeout 600 -- COMMAND ARG...
+./vibe_scripts/codex/agent-verify.sh report PATH_TO_LOG --context-line 50
+```
+
+Claude uses the same commands under `vibe_scripts/claude/`. Capture preserves
+exit status and logs; it does not authorize remote work or replace test receipts.
+Context reads show ten lines on either side of the selected line. Unknown or
+oversized output is flagged for review. Use specific `rg -n` searches and RTK
+where useful, without replacing complete logs or bypassing controlled checks.

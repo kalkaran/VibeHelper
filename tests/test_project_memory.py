@@ -372,6 +372,12 @@ def test_installer_delivery_and_rerun(tmp_path, provider, folder, platform):
         if provider == "codex"
         else json.loads(config.read_text())
     )
+    assert all(
+        hook.get("statusMessage", "").strip()
+        for groups in installed["hooks"].values()
+        for group in groups
+        for hook in group["hooks"]
+    )
     pre_commands = [
         hook["command"]
         for group in installed["hooks"]["PreToolUse"]

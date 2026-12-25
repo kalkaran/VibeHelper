@@ -5,6 +5,36 @@ project files, and activation in an agent session. An installed file or
 registered
 MCP server does not prove that a hook is trusted or a remote request works.
 
+## Release consistency
+
+A full install or `--refresh-managed` installs the offline comparator, the
+`release-consistency` skill and `agent/<provider>/release.md`. Preview the
+paths with `--dry-run`. Part 2 alone can update the verifier without
+installing the skill. Run the full managed refresh if the verifier reports
+a missing comparator. Restart the provider to discover newly installed skills.
+
+To add just the release files to an existing managed installation, use
+the scoped refresh from the VibeHelper checkout. It previews four paths
+and backs up the old files and receipt when applied. It leaves customized
+files in place and stops if they conflict. Omit `--dry-run` to apply the
+preview. Substitute `claude` for `codex` for Claude Code.
+
+```sh
+python3 templates/vibe_scripts/managed-install.py release-refresh --provider codex --root /absolute/project --dry-run
+```
+
+The project owns `.vibehelper/release.json`, its inventories and all release
+records. The installer never creates an environment, adds a release hook or
+changes CI. Review the [configuration and evidence contract](templates/skills/release-consistency/references/release.md)
+before the first comparison. Start with saved evidence and compare the findings
+with a manual inventory. Resolve unexplained differences before considering
+enforcement separately.
+
+To stop using the skill, stop invoking it. Normal provider cleanup removes
+unchanged managed copies. Keep custom files and retain the original artifacts
+and deployment history in project storage. The reports under
+`.cache/vibehelper-release/` are disposable.
+
 ## Intended workflow
 
 Routine `lint-ai` checks current-session changes without formatting.

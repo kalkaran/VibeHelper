@@ -430,16 +430,20 @@ insert_marker() {
 	fi
 }
 
+resource_writable() {
+	local ownership_helper="$INSTALLER_DIR/../../templates/vibe_scripts/managed-install.py"
+	[[ -f "$ownership_helper" ]] || ownership_helper="$INSTALLER_DIR/../templates/vibe_scripts/managed-install.py"
+	python3 "$ownership_helper" resource-writable --provider claude --root "$ROOT" --path "$1"
+}
+
 write_file() {
 	local rel="$1"
 	local content="$2"
 	local mode="${3:-0644}"
 	case "$rel" in
-	agent/claude/usage.md | agent/claude/evaluation.json | agent/claude/procedures.md)
+	CLAUDE.md | agent/claude/usage.md | agent/claude/evaluation.json | agent/claude/procedures.md)
 		if [[ "$REFRESH_MANAGED" == "1" ]]; then
-			local ownership_helper="$INSTALLER_DIR/../../templates/vibe_scripts/managed-install.py"
-			[[ -f "$ownership_helper" ]] || ownership_helper="$INSTALLER_DIR/../templates/vibe_scripts/managed-install.py"
-			if ! python3 "$ownership_helper" resource-writable --provider claude --root "$ROOT" --path "$rel"; then
+			if ! resource_writable "$rel"; then
 				warn "Preserving custom workflow resource: $rel"
 				return 0
 			fi
@@ -545,6 +549,15 @@ for event, entries in template.get("hooks", {}).items():
     existing_commands = set()
     for entry in existing_entries:
         existing_commands |= commands_in(entry)
+    labels = {
+        hook["command"]: hook["statusMessage"]
+        for entry in entries for hook in entry.get("hooks", [])
+        if hook.get("statusMessage")
+    }
+    for entry in existing_entries:
+        for hook in entry.get("hooks", []):
+            if hook.get("command") in labels and not (hook.get("statusMessage") or "").strip():
+                hook["statusMessage"] = labels[hook["command"]]
     for entry in entries:
         new_commands = commands_in(entry)
         if new_commands and not new_commands & existing_commands:
@@ -600,6 +613,12 @@ install_template() {
 	[[ "$rel" == vibe_scripts/* ]] && rel="vibe_scripts/claude/${rel#vibe_scripts/}"
 	local dest="$ROOT/$rel"
 	local existing_version
+
+	if [[ "$REFRESH_MANAGED" == "1" && "$rel" == "vibe_scripts/claude/sync-skills.py" ]] &&
+		! resource_writable "$rel"; then
+		warn "Preserving custom skill checker: $rel"
+		return 0
+	fi
 
 	if [[ -e "$dest" && "$FORCE" -ne 1 ]] &&
 		! { [[ "$UPDATE_INSTRUCTIONS" -eq 1 ]] && [[ "$rel" == vibe_scripts/claude/* || "$rel" == agent/claude/* || "$rel" == .claude/* ]]; }; then
@@ -1248,6 +1267,7 @@ install_generated_repo_files() {
           {
             "type": "command",
             "command": "root=\"${CLAUDE_PROJECT_DIR:-}\"; [ -n \"$root\" ] || root=\"$(git rev-parse --show-toplevel 2>/dev/null || pwd)\"; hook=\"$root/.claude/hooks/pre_tool_use_policy.py\"; [ -f \"$hook\" ] || exit 0; exec python3 \"$hook\"",
+            "statusMessage": "Checking shell command policy",
             "timeout": 10
           }
         ]
@@ -1258,6 +1278,7 @@ install_generated_repo_files() {
           {
             "type": "command",
             "command": "root=\"${CLAUDE_PROJECT_DIR:-}\"; [ -n \"$root\" ] || root=\"$(git rev-parse --show-toplevel 2>/dev/null || pwd)\"; hook=\"$root/.claude/hooks/rtk_pre_tool_use.py\"; [ -f \"$hook\" ] || exit 0; exec python3 \"$hook\"",
+            "statusMessage": "Routing eligible shell output through RTK",
             "timeout": 10
           }
         ]
@@ -1270,6 +1291,7 @@ install_generated_repo_files() {
           {
             "type": "command",
             "command": "root=\"${CLAUDE_PROJECT_DIR:-}\"; [ -n \"$root\" ] || root=\"$(git rev-parse --show-toplevel 2>/dev/null || pwd)\"; hook=\"$root/.claude/hooks/post_edit_check.py\"; [ -f \"$hook\" ] || exit 0; exec python3 \"$hook\"",
+            "statusMessage": "Formatting and checking edited files",
             "timeout": 120
           }
         ]
@@ -1282,6 +1304,7 @@ install_generated_repo_files() {
           {
             "type": "command",
             "command": "root=\"${CLAUDE_PROJECT_DIR:-}\"; [ -n \"$root\" ] || root=\"$(git rev-parse --show-toplevel 2>/dev/null || pwd)\"; hook=\"$root/.claude/hooks/stop_edited_check.py\"; [ -f \"$hook\" ] || exit 0; exec python3 \"$hook\"",
+            "statusMessage": "Checking edited files before stopping",
             "timeout": 120
           }
         ]
@@ -1294,6 +1317,7 @@ install_generated_repo_files() {
           {
             "type": "command",
             "command": "root=\"${CLAUDE_PROJECT_DIR:-}\"; [ -n \"$root\" ] || root=\"$(git rev-parse --show-toplevel 2>/dev/null || pwd)\"; exec python3 \"$root/vibe_scripts/claude/quality-hook.py\" --provider claude --event SessionStart",
+            "statusMessage": "Recording initial worktree state",
             "timeout": 65
           }
         ]
@@ -1976,6 +2000,10 @@ install_agent_scaffold_files() {
 
 Use this repository with minimal, verifiable changes.
 
+For release comparisons use the release-consistency skill. Report local changes, tested bytes and each declared target separately. Follow the project's release procedure and obtain authorization before changing a target.
+
+Use the concise-logs skill when creating scripts, running verbose checks, or reading logs. Preserve complete logs; use inline results first, then saved summaries and targeted context only when needed.
+
 ## Required working priorities
 
 These are the authoritative project workflow priorities for every model and
@@ -2111,7 +2139,8 @@ Implementation rules:
 Before final answer:
 - After substantive coding, always spawn a separate reviewer agent to inspect the final implementation for breaking changes, scope creep, and alignment with the user request. Address its findings before replying.
 - Read `/agent/claude/procedures.md` and complete its diff, manifest, review and verification requirements.
-- Report changed files, checks, blockers and remaining risks. Never stage automatically.
+- Review pre-existing edits in the cumulative `git-add.txt`. Use `:(top,literal)` paths and give the user `git add --pathspec-from-file=git-add.txt`. Do not stage automatically.
+- Report changed files, checks, blockers and remaining risks.
 
 Session logging:
 - Append each user query to `notes/queries.md` with the current date and keep prior entries intact.
@@ -2139,7 +2168,7 @@ CLAUDEMD_EOF
 	IFS= read -r -d '' procedures_md <<'EOF_QUALITY_PROCEDURES' || :
 # Quality and delivery procedures
 
-Read the linked `.summary.log` first. It contains bounded diagnostics, status,
+Use the inline result first. Read the linked `.summary.log` only when the result is insufficient. It contains bounded diagnostics, status,
 duration and the full-log path. Open only the relevant section of a full log
 when the summary is insufficient; never concatenate full logs into agent context.
 
@@ -2166,12 +2195,12 @@ reuse their evidence without running tools again; explicit checks always run.
 Full logs stay on disk. Do not expand task scope to repair unrelated findings.
 
 Before final answer:
-- After code changes, create or replace `git-add.txt` at the repository root. Inspect each candidate diff and include only files necessary for the intended change: source, relevant tests, required configuration, documentation and requested assets. Include additions, modifications and deletions, and both paths for renames. Never fill the list blindly from all Git status output.
-- Save reviewed pathspecs with `python3 vibe_scripts/claude/write-git-add.py < /path/to/reviewed-manifest.txt`. This writes git-add.txt and a timestamped copy under notes/git-add-history/, preserving the previous recommendation. Exclude history from staging.
+- After code changes, update the cumulative `git-add.txt` at the repository root. Inspect each candidate diff and include only files necessary for the intended change: source, relevant tests, required configuration, documentation and requested assets. Include additions, modifications and deletions, and both paths for renames. Never fill the list blindly from all Git status output.
+- Save reviewed pathspecs with `python3 vibe_scripts/claude/write-git-add.py < /path/to/reviewed-manifest.txt`. The writer retains unchanged pending files across tasks and drops clean or fully staged paths. Reconcile omissions and review the entire result. Run `python3 vibe_scripts/claude/write-git-add.py --check` before previewing. Keep snapshots and review state in `notes/git-add-history/` out of staging.
 - Exclude ignored files, secrets, local agent settings, session notes, logs, backups, caches, installed dependencies, build output, temporary screenshots/reports and the manifest itself. Include package manifests only for intentional package configuration changes, and lockfiles only when required by intentional dependency or toolchain changes; requested deliverables and fixtures may be included after review.
 - Write one repository-relative path per line prefixed with `:(top,literal)`. Use Git C-style quoting for quotes, backslashes or newlines in filenames. Do not list directories or add comments. Leave the file empty when there is nothing to stage.
 - Manifest review is mandatory, even for small tasks. Read the complete staged and unstaged diffs for every candidate, and the full contents of new files; truncated output, filenames, status summaries and passing tests are not sufficient. Inspect binary assets with a suitable viewer or omit them. Check for secrets, private data, debug leftovers and unintended deletions, permissions, symlinks or submodule changes. Record each path's purpose and review evidence in session notes without copying secrets.
-- Check that required companion source, tests, configuration and assets are included or already committed. Do not publish a partial dependent change as ready to stage. Exclude uncertain, unreviewed or mixed-scope files and any changes that depend on them; report the excluded paths and reasons. Never retain entries from an earlier manifest without reviewing them again.
+- Check that required companion source, tests, configuration and assets are included or already committed. Do not publish a partial dependent change as ready to stage. Exclude uncertain, unreviewed or mixed-scope files and any changes that depend on them; report the excluded paths and reasons. Recheck every carried file and its dependencies. Review changed or legacy entries again before resubmitting them. Never import history blindly.
 - After the final edit and formatting pass, validate every entry against the repository root: an explicit changed file path, no duplicates, directories, ignored paths, traversal or wildcard matching. For a nonempty list, preview `git add --dry-run --pathspec-from-file=git-add.txt` and reconcile every selected addition, modification and deletion with the reviewed list. Stop on errors or unexpected paths. A preview validates selection, not contents; separately disclose existing staged changes. Have the final reviewer check the manifest and evidence. Later file changes invalidate its review.
 - Give the user `git add --pathspec-from-file=git-add.txt` to run from the repository root. Do not stage automatically. Staging includes pre-existing edits within listed files. Omit files containing unrelated edits and identify them separately for manual hunk review; never discard those edits.
 - Immediately below that command in the final reply, review every file listed in `git-add.txt`: give its exact path, what changed, and why it is needed for this task. Describe these as files selected for staging, and report excluded files and reasons separately. List one file per line with its own explanation; never group multiple file paths on one line.
@@ -2211,6 +2240,8 @@ AGENTIDX_EOF
 	content="$(
 		cat <<'AGENTCMD_EOF'
 # Repository commands for agents
+
+Run `./vibe_scripts/claude/agent-verify.sh release status` for an offline comparison. See `agent/claude/release.md` for configuration, manifest, compare and verify.
 
 Prefer existing project commands. These standard targets may exist after bootstrap:
 

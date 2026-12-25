@@ -160,6 +160,13 @@ def run_wrapper(
     )
 
 
+def saved_result(completed):
+    evidence = Path(completed.stdout.split("Full result: ")[-1].strip())
+    result = json.loads(evidence.read_text())
+    assert Path(result["summary_log"]).is_file()
+    return result
+
+
 def test_rtk_adapters_and_fallbacks(repository: Path) -> None:
     with tempfile.TemporaryDirectory() as temporary:
         temp = Path(temporary)
@@ -190,6 +197,21 @@ def test_rtk_adapters_and_fallbacks(repository: Path) -> None:
             "rtk:go-test": "go-test",
             "rtk:cargo-test": "cargo-test",
         }
+
+        def verify_failure(completed):
+            assert completed.returncode == 7, completed.stdout
+            assert "UNPARSED FAILURE: 2 lines; first at log:2" in completed.stdout
+            assert "raw line" not in completed.stdout
+            result = saved_result(completed)
+            assert result["returncode"] == 7 and result["status"] == "findings"
+            log = Path(result["log"])
+            assert log.parent == logs
+            text = log.read_text()
+            assert "exit_code=7" in text
+            assert "raw line 1\nraw line 2\n" in text
+            return log
+
+        log_files = set()
         for adapter in adapters:
             completed = run_wrapper(
                 wrapper,
@@ -199,33 +221,25 @@ def test_rtk_adapters_and_fallbacks(repository: Path) -> None:
                 env,
                 label=adapter.replace(":", "-"),
             )
-            assert completed.returncode == 7, completed.stdout
-            # Failed checks retain original diagnostics even when RTK drops them.
-            assert "raw line 1" in completed.stdout
-            assert "raw line 2" in completed.stdout
+            log_files.add(verify_failure(completed))
         assert counter.read_text(encoding="utf-8") == "x" * len(adapters)
         assert filtered_args.read_text(encoding="utf-8").splitlines() == [
             f"pipe --filter {filter_name}" for filter_name in adapters.values()
         ]
-        log_files = list(logs.glob("*.log"))
         assert len(log_files) == len(adapters)
-        for log_file in log_files:
-            log_text = log_file.read_text(encoding="utf-8")
-            assert "exit_code=7" in log_text
-            assert "raw line 1\nraw line 2\n" in log_text
 
         executable(bin_dir / "rtk", "#!/bin/sh\ncat >/dev/null\nexit 1\n")
         completed = run_wrapper(wrapper, logs, "rtk:mypy", ["fake-quality-tool"], env)
         assert completed.returncode == 7
         assert "rtk exited 1" in completed.stdout
-        assert "raw line 1" in completed.stdout
+        verify_failure(completed)
 
         completed = run_wrapper(
             wrapper, logs, "rtk:not-real", ["fake-quality-tool"], env
         )
         assert completed.returncode == 7
         assert "unknown adapter 'rtk:not-real'" in completed.stdout
-        assert "raw line 1" in completed.stdout
+        verify_failure(completed)
 
         executable(bin_dir / "rtk", "#!/bin/sh\ncat >/dev/null\n")
         completed = run_wrapper(wrapper, logs, "rtk:mypy", ["fake-quality-tool"], env)
@@ -257,7 +271,7 @@ def test_rtk_adapters_and_fallbacks(repository: Path) -> None:
         )
         assert completed.returncode == 7
         assert "rtk reported no tests for a failed Go test run" in completed.stdout
-        assert "raw line 1" in completed.stdout
+        verify_failure(completed)
 
 
 def test_generic_fallback(repository: Path) -> None:
@@ -271,7 +285,7 @@ def test_generic_fallback(repository: Path) -> None:
             "early error " + "x" * 788,
             *[f"line {index}" for index in range(1, 10)],
         ]
-        raw_lines[5] = "fatal compiler exploded in the omitted middle"
+        raw_lines[5] = "error: fatal compiler exploded in the omitted middle"
         raw = "\n".join(raw_lines) + "\n"
         output_file.write_text(raw, encoding="utf-8")
         completed = run_wrapper(
@@ -283,13 +297,16 @@ def test_generic_fallback(repository: Path) -> None:
             max_lines=4,
         )
         assert completed.returncode == 9, completed.stdout
-        assert "300 chars omitted" in completed.stdout
-        assert "7 output lines omitted" in completed.stdout
-        assert "fatal compiler exploded in the omitted middle" in completed.stdout
+        assert "UNPARSED FAILURE: 9 lines; first at log:2" in completed.stdout
+        assert (
+            "log:7: error: fatal compiler exploded in the omitted middle"
+            in completed.stdout
+        )
+        assert "early error" not in completed.stdout
         assert len(completed.stdout.splitlines()) <= 7
-        log_files = list(logs.glob("*.log"))
-        assert len(log_files) == 1
-        assert raw in log_files[0].read_text(encoding="utf-8")
+        result = saved_result(completed)
+        assert result["returncode"] == 9
+        assert raw in Path(result["log"]).read_text()
 
 
 def test_native_adapters(repository: Path) -> None:
@@ -344,7 +361,8 @@ def test_native_adapters(repository: Path) -> None:
             "src/ unsafe.php:1:2 [error Rule Code severity=5 fixable]"
             in completed.stdout
         )
-        assert "3 diagnostics omitted" in completed.stdout
+        for index in range(1, 6):
+            assert f"Problem {index} continued" in completed.stdout
 
         phpstan = {
             "totals": {"errors": 1, "file_errors": 2},
@@ -430,7 +448,11 @@ def test_native_adapters(repository: Path) -> None:
         assert completed.stdout.index("broken.sh:3") < completed.stdout.index(
             "src/app.sh:9:4"
         )
-        assert "2 non-JSON output lines omitted" in completed.stdout
+        assert "4 non-JSON output lines also emitted" in completed.stdout
+        assert "REVIEW NEEDED" in completed.stdout
+        assert (
+            output_file.read_text() in Path(saved_result(completed)["log"]).read_text()
+        )
 
         shellcheck_documents = (
             {
@@ -475,7 +497,8 @@ def test_native_adapters(repository: Path) -> None:
         assert completed.stdout.index("error.sh:9:1") < completed.stdout.index(
             "warning-1.sh:1:3"
         )
-        assert "3 diagnostics omitted" in completed.stdout
+        for index in range(1, 5):
+            assert f"warning-{index}.sh:{index}:3" in completed.stdout
 
         pyright = {
             "generalDiagnostics": [
@@ -506,7 +529,10 @@ def test_native_adapters(repository: Path) -> None:
         output_file.write_text('{"totals":', encoding="utf-8")
         completed = run_wrapper(wrapper, logs, "native:phpcs-json", [str(tool)], env)
         assert "no complete JSON document was found" in completed.stdout
-        assert '{"totals":' in completed.stdout
+        assert completed.returncode == 2 and '{"totals":' not in completed.stdout
+        result = saved_result(completed)
+        assert result["status"] == "tool_failure"
+        assert '{"totals":' in Path(result["log"]).read_text()
 
         output_file.write_text(
             json.dumps(
@@ -521,15 +547,13 @@ def test_native_adapters(repository: Path) -> None:
 
 def test_generated_make_adapter_wiring() -> None:
     expected_common = (
-        "--adapter rtk:ruff-check",
         "--adapter rtk:pytest",
         "--adapter rtk:go-test",
         "--adapter rtk:cargo-test",
-        "--adapter native:phpcs-json",
         "--adapter native:phpstan-json",
-        "--adapter native:shellcheck-json1",
         "--error-format=json",
-        "--report=json",
+        "agent-check-edited.py --mode lint\n",
+        "agent-check-edited.py --mode lint --all",
         "--max-diagnostics=none",
     )
     with tempfile.TemporaryDirectory() as temporary:
@@ -611,7 +635,17 @@ def test_generated_make_adapter_wiring() -> None:
                 assert expected in makefile, (platform, expected, makefile)
             assert '"native:phpstan-json": parse_phpstan' in wrapper
             assert '"rtk:phpstan"' not in wrapper
-            assert "-f json1" in unescaped_makefile
+            checker = (
+                repository / "vibe_scripts/codex/agent-check-edited.py"
+            ).read_text()
+            for expected in (
+                "rtk:ruff-check",
+                "native:phpcs-json",
+                "--report=json",
+                "native:shellcheck-json1",
+                "-f json1",
+            ):
+                assert expected in checker, (platform, expected)
             assert "semgrep" not in makefile.lower()
             assert "go test -json ./..." in unescaped_makefile
             expected_type = (
@@ -637,21 +671,26 @@ def test_generated_make_adapter_wiring() -> None:
 
 
 def test_empty_edit_set_fails(repository: Path) -> None:
+    checker = repository / "vibe_scripts/codex/agent-check-edited.py"
     completed = subprocess.run(
-        [
-            sys.executable,
-            str(repository / "vibe_scripts/codex/agent-check-edited.py"),
-            "missing-source.py",
-        ],
+        [sys.executable, checker, "--json"],
         cwd=repository,
+        env=dict(os.environ, CODEX_THREAD_ID="absent-session"),
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         check=False,
     )
     assert completed.returncode == 2, completed.stdout
-    assert "not_checked" in completed.stdout
-    assert "absent or excluded" in completed.stdout
+    result = json.loads(completed.stdout)
+    assert result["status"] == "not_checked" and not result.get("explicitly_skipped")
+    assert "Session scope unavailable" in result["summary"][0]
+    removed = subprocess.check_output(
+        [sys.executable, checker, "--json", "missing-source.py"], cwd=repository
+    )
+    skipped = json.loads(removed)
+    assert skipped["status"] == "not_checked" and skipped["explicitly_skipped"]
+    assert skipped["command_count"] == 0
 
 
 def test_php_syntax_failure_is_not_masked(repository: Path) -> None:
@@ -693,10 +732,16 @@ def test_php_syntax_failure_is_not_masked(repository: Path) -> None:
         )
         assert completed.returncode == 1, completed.stdout
         assert "lint-php-syntax-edited: findings" in completed.stdout
-        assert "Parse error in a-bad.php" in completed.stdout
+        syntax = next(
+            item
+            for item in saved_result(completed)["results"]
+            if item["label"] == "lint-php-syntax-edited"
+        )
+        assert syntax["returncode"] == 1 and syntax["status"] == "findings"
+        assert "Parse error in ./a-bad.php" in Path(syntax["log"]).read_text()
         assert calls.read_text(encoding="utf-8").splitlines() == [
-            "a-bad.php",
-            "z-good.php",
+            "./a-bad.php",
+            "./z-good.php",
         ]
 
 
@@ -729,7 +774,13 @@ def test_phpcbf_failure_is_not_suppressed(repository: Path) -> None:
     )
     assert completed.returncode == 1, completed.stdout
     assert "format-phpcbf-edited: tool_failure" in completed.stdout
-    assert "formatter failed" in completed.stdout
+    formatter = next(
+        item
+        for item in saved_result(completed)["results"]
+        if item["label"] == "format-phpcbf-edited"
+    )
+    assert formatter["returncode"] == 3 and formatter["status"] == "tool_failure"
+    assert "formatter failed" in Path(formatter["log"]).read_text()
 
 
 def test_generated_script_parity(repositories: dict[str, Path]) -> None:

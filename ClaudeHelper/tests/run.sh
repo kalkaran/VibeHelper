@@ -431,22 +431,18 @@ EOF_SHELLCHECK
 
 	python3 "$ROOT/tests/assert_quality_selection.py" "$tmp" claude shell
 
-	mkdir -p "$tmp/.cache" "$tmp/src" "$tmp/skills/example" "$tmp/tools/ai-marketing-skills/eval"
-	printf 'const app = true;\n' >"$tmp/src/app.ts"
+	mkdir -p "$tmp/src" "$tmp/skills/example" "$tmp/tools/ai-marketing-skills/eval"
 	printf 'const untouched = true;\n' >"$tmp/untouched.ts"
 	git -C "$tmp" add untouched.ts
 	git -C "$tmp" -c user.email=test@example.invalid -c user.name=VibeHelper commit -q -m 'unchanged fixture'
-	printf 'const skill = true;\n' >"$tmp/skills/example/skill.ts"
-	printf 'const evalFile = true;\n' >"$tmp/tools/ai-marketing-skills/eval/run-eval.ts"
-	printf '%s\n' \
-		'src/app.ts' \
-		'skills/example/skill.ts' \
-		'tools/ai-marketing-skills/eval/run-eval.ts' \
-		>"$tmp/.cache/claude-edited-files.txt"
 	cat >"$tmp/package.json" <<'EOF_PACKAGE'
 {"scripts":{"typecheck":"echo whole-project-typecheck-ran >&2; exit 99"}}
 EOF_PACKAGE
-	if edited_output="$(cd "$tmp" && python3 vibe_scripts/claude/agent-check-edited.py --json 2>&1)"; then
+	(cd "$tmp" && python3 vibe_scripts/claude/quality-hook.py --provider claude --event SessionStart <<<'{"session_id":"smoke"}')
+	printf 'const app = true;\n' >"$tmp/src/app.ts"
+	printf 'const skill = true;\n' >"$tmp/skills/example/skill.ts"
+	printf 'const evalFile = true;\n' >"$tmp/tools/ai-marketing-skills/eval/run-eval.ts"
+	if edited_output="$(cd "$tmp" && CLAUDE_SESSION_ID=smoke python3 vibe_scripts/claude/agent-check-edited.py --json 2>&1)"; then
 		echo "Claude edited-file checker falsely passed without the required Biome tool" >&2
 		printf '%s\n' "$edited_output" >&2
 		return 1
@@ -476,6 +472,8 @@ run_markdown_lint_wiring_test() {
 #!/usr/bin/env bash
 if [[ "${1:-}" == "--version" ]]; then
 	printf 'markdownlint-cli2 mock\n'
+else
+	printf '%s\n' "$@" >>"$MARKDOWN_LOG"
 fi
 EOF_MARKDOWNLINT
 	chmod +x "$tmp/bin/markdownlint-cli2"
@@ -493,12 +491,14 @@ EOF_MARKDOWNLINT
 		return 1
 	fi
 
-	if ! grep -Fq "markdownlint-cli2" "$tmp/vibe_scripts/claude/Makefile"; then
+	python3 "$ROOT/tests/assert_quality_selection.py" "$tmp" claude markdown
+	if ! MARKDOWN_LOG="$tmp/markdown.log" PATH="$tmp/bin:$PATH" make -C "$tmp" -f vibe_scripts/claude/Makefile lint-all-ai ||
+		! grep -Fxq './README.md' "$tmp/markdown.log" ||
+		! grep -Fxq './selection-fixture/nested/app.markdown' "$tmp/markdown.log"; then
 		echo "generated Claude Makefile did not wire markdownlint-cli2" >&2
 		report_failure "$tmp/vibe_scripts/claude/Makefile" >&2
 		return 1
 	fi
-	python3 "$ROOT/tests/assert_quality_selection.py" "$tmp" claude markdown
 	if ! grep -Fq "MARKDOWN_EXTS" "$tmp/vibe_scripts/claude/agent-check-edited.py"; then
 		echo "generated Claude edited-file checker does not include Markdown files" >&2
 		report_failure "$tmp/vibe_scripts/claude/agent-check-edited.py" >&2
@@ -648,8 +648,8 @@ run_lint_shell_empty_input_test() {
 
 	# No .sh files exist in this fresh repo. Without -r, GNU xargs on Linux runs
 	# the linter with zero file args and fails; BSD xargs on macOS masks the bug.
-	if ! (cd "$tmp" && make -f vibe_scripts/claude/Makefile lint-ai >"$tmp/lint.log" 2>&1); then
-		echo "make -f vibe_scripts/claude/Makefile lint-ai failed against a repo with zero .sh files" >&2
+	if ! (cd "$tmp" && make -f vibe_scripts/claude/Makefile lint-all-ai >"$tmp/lint.log" 2>&1); then
+		echo "make -f vibe_scripts/claude/Makefile lint-all-ai failed against a repo with zero .sh files" >&2
 		report_failure "$tmp/lint.log" >&2
 		return 1
 	fi

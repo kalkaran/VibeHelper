@@ -12,6 +12,7 @@ import json
 import os
 import re
 import selectors
+import shlex
 import shutil
 import signal
 import subprocess
@@ -47,6 +48,9 @@ def parse_text_diagnostics(
         line = re.sub(r"\x1b\[[0-9;]*m", "", raw).strip()
         if not line:
             continue
+        if re.match(r"^[A-Z][A-Z0-9_]*_PASS(?::|$)", line):
+            records.append(f"PASS: {line}")
+            continue
         if re.fullmatch(
             r"(?:Ruff(?: check)?:\s*)?All checks passed[.!]?", line, re.IGNORECASE
         ):
@@ -65,7 +69,7 @@ def parse_text_diagnostics(
         if source and re.match(r"\d+:\d+\s", line):
             line = source + ":" + line
         counts = re.search(
-            r"\b\d+ (?:passed|failed|skipped|errors?|warnings?|files? (?:left unchanged|reformatted))\b",
+            r"\b\d+ (?:passed|failed|skipped|issues?|errors?|warnings?|files? (?:left unchanged|reformatted))\b",
             line,
         )
         diagnostic = (
@@ -85,7 +89,7 @@ def parse_text_diagnostics(
         elif not (diagnostic or counts) and not (
             raw.startswith(">")
             or re.match(
-                r"[.FsEx%\d \[\]]+$|(?:platform |rootdir:|plugins:|collected |tests/|tmp_path =|source =|exit_code=)",
+                r"[.FsEx%\d \[\]]+$|(?:markdownlint-cli2 v|Finding: |Linting: \d+ files|platform |rootdir:|plugins:|collected |tests/|tmp_path =|source =|exit_code=)",
                 line,
             )
         ):
@@ -799,6 +803,7 @@ def bound_output(text: str, max_lines: int = 30, max_bytes: int = 4096) -> str:
         [
             lines[0],
             *([example] if example else []),
+            f"Diagnostic records: {len(lines) - len(references) - 1}; complete report saved.",
             "REVIEW NEEDED: diagnostic report exceeds the display budget; select a failure group from saved evidence. No raw output returned.",
             *references,
         ]
@@ -823,7 +828,7 @@ def render_result(value: dict, max_lines: int = 30) -> str:
         f"[ai-quality] duration: {value.get('duration_seconds', 0)}s; exit code: {value.get('returncode', 'not available')}"
     )
     if value.get("summary_log"):
-        lines.append(f"[ai-quality] summary log (read first): {value['summary_log']}")
+        lines.append(f"[ai-quality] summary log (if needed): {value['summary_log']}")
     if value.get("log"):
         lines.append(f"[ai-quality] full log: {value['log']}")
     if value.get("evidence"):
@@ -869,15 +874,71 @@ def receipt_guard(receipt: Path):
 
 def main() -> int:
     args = parse_args()
+    if os.environ.get("VIBEHELPER_CAPTURE") and args.command:
+        provider = "claude" if Path(__file__).parent.name == "claude" else "codex"
+        policy = Path.cwd() / f".{provider}/hooks/pre_tool_use_policy.py"
+        if policy.is_file():
+            command_text = (
+                " ".join(args.command) if args.shell else shlex.join(args.command)
+            )
+            policy_log = Path(args.log_dir) / f"{time.time_ns()}-capture-policy.log"
+            policy_log.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                checked = subprocess.run(
+                    [sys.executable, str(policy)],
+                    input=json.dumps({"tool_input": {"command": command_text}}),
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    check=False,
+                )
+            except (OSError, subprocess.TimeoutExpired) as error:
+                policy_log.write_text(
+                    str(error)
+                    + "\n"
+                    + str(getattr(error, "stdout", ""))
+                    + "\n"
+                    + str(getattr(error, "stderr", ""))
+                )
+                print(
+                    f"REVIEW NEEDED: command policy {type(error).__name__}; log: {policy_log}"
+                )
+                return 2
+            policy_log.write_text(
+                f"exit_code={checked.returncode}\n" + checked.stdout + checked.stderr
+            )
+            try:
+                decision = (
+                    json.loads(checked.stdout).get("hookSpecificOutput", {})
+                    if provider == "codex"
+                    else {}
+                )
+                if not isinstance(decision, dict):
+                    raise TypeError("invalid policy decision")
+            except (ValueError, TypeError, AttributeError):
+                print(
+                    f"REVIEW NEEDED: capture could not read the existing command policy result; log: {policy_log}"
+                )
+                return 2
+            if checked.returncode or decision.get("permissionDecision") == "deny":
+                reason = (
+                    decision.get("permissionDecisionReason")
+                    or checked.stderr.strip()
+                    or "existing command policy failed"
+                )
+                if not isinstance(reason, str) or len(reason) > 500 or "\n" in reason:
+                    reason = "existing policy rejected the command; inspect saved diagnostics"
+                print(f"BLOCKED: {reason}; log: {policy_log}")
+                return 2
     if args.report_log:
         if args.context_line:
-            start = max(1, args.context_line - 5)
+            start = max(1, args.context_line - 10)
             context = []
             with args.report_log.open(errors="replace") as stream:
                 for number, line in enumerate(stream, 1):
-                    if start <= number <= args.context_line + 5:
+                    if start <= number <= args.context_line + 10:
                         context.append(f"{number}: {line.rstrip()}")
-                    if number > args.context_line + 5:
+                    if number > args.context_line + 10:
                         break
             text = "\n".join(context)
             if len(text.encode()) > 4096:
@@ -900,7 +961,7 @@ def main() -> int:
         save_summary(value, root=Path.cwd())
         print(render_result(value))
         return 0
-    if args.label.startswith("test-"):
+    if args.label.startswith("test-") and not os.environ.get("VIBEHELPER_CAPTURE"):
         receipt = (
             Path.cwd()
             / ".cache"

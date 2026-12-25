@@ -323,9 +323,53 @@ def safe(root, relative):
     )
 
 
+def skill_path(provider, name):
+    base = ".agents" if provider == "codex" else ".claude"
+    return f"{base}/skills/{name}/SKILL.md"
+
+
+def release_assets(provider):
+    source = Path(__file__).parent
+    skill = source.parent / "skills/release-consistency"
+    return {
+        f"vibe_scripts/{provider}/release.py": source / "release.py",
+        skill_path(provider, "release-consistency"): skill / "SKILL.md",
+        f"agent/{provider}/release.md": skill / "references/release.md",
+    }
+
+
+def install_bundled_files(root, provider, dry_run):
+    installed = {}
+    assets = release_assets(provider)
+    assets[skill_path(provider, "concise-logs")] = Path(__file__).with_name(
+        "concise-logs.md"
+    )
+    for name, template in assets.items():
+        if not resource_writable(root, provider, name):
+            print(f"needs action: preserving custom bundled file {name}")
+            continue
+        path = root / name
+        if dry_run:
+            print(f"Would install bundled file {name}")
+            continue
+        content = template.read_bytes()
+        if not path.exists() or path.read_bytes() != content:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if path.exists():
+                shutil.copy2(path, path.with_name(f"{path.name}.bak.{time.time_ns()}"))
+            path.write_bytes(content)
+        installed[name] = digest(path)
+    return installed
+
+
 def files(root, provider):
     for relative in [
         f".{provider}",
+        *(
+            skill_path(provider, name)
+            for name in ("release-consistency", "concise-logs")
+            if provider == "codex"
+        ),
         f"agent/{provider}",
         f"vibe_scripts/{provider}",
         "AGENTS.md" if provider == "codex" else "CLAUDE.md",
@@ -406,7 +450,50 @@ def merge_codex(path, snippet):
             return "[" + ", ".join(inline(item) for item in value) + "]"
         return json.dumps(value)
 
-    text = original.rstrip()
+    labels = {
+        event: {
+            hook["command"]: hook["statusMessage"]
+            for group in groups
+            for hook in group.get("hooks", [])
+            if hook.get("statusMessage")
+        }
+        for event, groups in desired.get("hooks", {}).items()
+    }
+
+    def name_existing(match):
+        event = match[1] or match[2]
+        events = tomllib.loads(match[0])["hooks"]
+        changed = False
+        for event_name, groups in events.items():
+            if not isinstance(groups, list):
+                continue
+            for group in groups:
+                for hook in group.get("hooks", []):
+                    label = labels.get(event_name, {}).get(hook.get("command"))
+                    if label and not (hook.get("statusMessage") or "").strip():
+                        hook["statusMessage"] = label
+                        changed = True
+        if not changed:
+            return match[0]
+        if event is None:
+            return (
+                "[hooks]\n"
+                + "\n".join(
+                    json.dumps(k) + " = " + inline(v) for k, v in events.items()
+                )
+                + "\n"
+            )
+        return "".join(
+            "\n[[hooks."
+            + json.dumps(event)
+            + "]]\n"
+            + "\n".join(json.dumps(k) + " = " + inline(v) for k, v in group.items())
+            + "\n"
+            for group in events[event]
+        )
+
+    pattern = r'(?m)^[ \t]*(?:\[\[hooks\.(?:"([^"]+)"|([\w]+))\]\]|\[hooks\])[^\n]*\n.*?(?=^[ \t]*\[(?!\[?hooks\.(?:"[^"\n]+"|[\w]+)\.hooks)|\Z)'
+    text = re.sub(pattern, name_existing, original, flags=re.DOTALL).rstrip()
     if not original:
         text = "# CodexHelper-Version: 2026-10-12-v44\n"
     for event, groups in desired.get("hooks", {}).items():
@@ -459,6 +546,17 @@ def merge_codex(path, snippet):
         )
     updated = text.rstrip() + "\n"
     parsed = tomllib.loads(updated)
+    for event, defaults in labels.items():
+        if any(
+            hook.get("command") in defaults
+            and not (hook.get("statusMessage") or "").strip()
+            for group in parsed.get("hooks", {}).get(event, [])
+            for hook in group.get("hooks", [])
+        ):
+            print(
+                f"needs action: add statusMessage to unnamed managed {event} hooks "
+                f"in {path}; this custom TOML layout was preserved"
+            )
     for key, value in current.items():
         if key not in {"hooks", "features"} and parsed.get(key) != value:
             raise ValueError(f"cannot preserve Codex {key}; configuration unchanged")
@@ -721,6 +819,40 @@ def recover_stale_lock(root, lock, provider):
     )
 
 
+def reporting_paths(provider):
+    return (
+        "AGENTS.md" if provider == "codex" else "CLAUDE.md",
+        f"agent/{provider}/procedures.md",
+        f"vibe_scripts/{provider}/sync-skills.py",
+    )
+
+
+def preserve_project_files(root, provider, owned):
+    # Older reporting refreshes claimed project files even when merging local edits.
+    directory = root / ".cache/vibehelper-install"
+    names = set(reporting_paths(provider)).intersection(owned)
+    backups = directory.glob(f"reporting-backup-{provider}-*")
+    for backup in sorted(backups, reverse=True):
+        if not names:
+            break
+        receipt = safe(root, backup / "receipt.json")
+        if not receipt or not receipt.is_file():
+            continue
+        prior = json.loads(receipt.read_text())
+        if not isinstance(prior, dict):
+            raise TypeError("Invalid reporting backup receipt")
+        created = safe(root, backup / "created.json")
+        if created and created.is_file():
+            # Older history belongs to a different file at this path.
+            names.difference_update(json.loads(created.read_text()))
+        for name in names.copy():
+            saved = safe(root, backup / "files" / name)
+            if saved and saved.is_file() and prior.get(name) != digest(saved):
+                names.remove(name)
+                del owned[name]
+                print(f"Preserving project-owned file from reporting history: {name}")
+
+
 def resource_writable(root, provider, name):
     """Refresh new workflow resources only while their installed bytes are owned."""
     path = safe(root, name)
@@ -731,11 +863,22 @@ def resource_writable(root, provider, name):
         return True
     try:
         owned = json.loads(receipt.read_text())
-        return (
-            isinstance(owned, dict)
-            and path.is_file()
-            and owned.get(name) == digest(path)
-        )
+        if not isinstance(owned, dict) or not path.is_file():
+            return False
+        if name in reporting_paths(provider):
+            preserve_project_files(root, provider, owned)
+        if (
+            provider == "codex"
+            and name == skill_path(provider, "concise-logs")
+            and name not in owned
+        ):
+            # v45 wrote the marker before the YAML header and omitted the receipt.
+            legacy = b"<!-- CodexHelper-Version: 2026-10-19-v45 -->\n"
+            return (
+                path.read_bytes()
+                == legacy + Path(__file__).with_name("concise-logs.md").read_bytes()
+            )
+        return owned.get(name) == digest(path)
     except (OSError, ValueError):
         return False
 
@@ -808,12 +951,15 @@ def install_usage_tracker(
     quality=False,
     memory_hook=False,
     reporting=False,
+    release=False,
     previous_source=None,
     reviewed_makefile_sha256=None,
 ):
     """Refresh authorized assets in an existing installation, retaining ownership."""
     label = (
-        "Reporting"
+        "Release"
+        if release
+        else "Reporting"
         if reporting
         else "Memory hook"
         if memory_hook
@@ -836,8 +982,11 @@ def install_usage_tracker(
         if not isinstance(owned, dict):
             raise TypeError("Invalid installation receipt")
         assets = {}
+        guidance_originals = {}
         content_by_name = (
-            {
+            {name: path.read_bytes() for name, path in release_assets(provider).items()}
+            if release
+            else {
                 f"vibe_scripts/{provider}/{name}": Path(__file__)
                 .with_name(name)
                 .read_bytes()
@@ -866,13 +1015,71 @@ def install_usage_tracker(
                 for suffix in ("py", "patch", "md")
             }
         )
+        if release:
+            content_by_name[f"vibe_scripts/{provider}/agent-verify.sh"] = (
+                Path(__file__).with_name("agent-verify.sh").read_bytes()
+            )
         if reporting:
-            guidance_name = f"agent/{provider}/procedures.md"
+            preserve_project_files(root, provider, owned)
+            instructions_name, guidance_name, sync_name = reporting_paths(provider)
+            sync = safe(root, sync_name)
+            if sync and sync.is_file() and owned.get(sync_name) != digest(sync):
+                owned.pop(sync_name, None)
+                print(f"Preserving custom skill checker: {sync_name}")
+            else:
+                template = (
+                    Path(__file__).parents[2]
+                    / f"{provider.title()}Helper/templates/vibe_scripts/sync-skills.py"
+                )
+                if not template.is_file():
+                    template = Path(__file__).with_name("sync-skills.py")
+                content_by_name[sync_name] = template.read_bytes()
+            content_by_name[skill_path(provider, "concise-logs")] = (
+                Path(__file__).with_name("concise-logs.md").read_bytes()
+            )
+            instructions = safe(root, instructions_name)
+            priority = "Use the concise-logs skill when creating scripts, running verbose checks, or reading logs. Preserve complete logs; use inline results first, then saved summaries and targeted context only when needed."
+            if instructions and instructions.is_file():
+                guidance_originals[instructions_name] = instructions.read_bytes()
+                content = instructions.read_text()
+                if priority not in content:
+                    content += "\n## Concise logging priority\n\n" + priority + "\n"
+                content = content.replace(
+                    "- Report changed files, checks, blockers and remaining risks. Never stage automatically.",
+                    "- Review pre-existing edits in the cumulative `git-add.txt`. Use `:(top,literal)` paths and give the user `git add --pathspec-from-file=git-add.txt`. Do not stage automatically.\n"
+                    "- Report changed files, checks, blockers and remaining risks.",
+                )
+                content_by_name[instructions_name] = content.encode()
             guidance = safe(root, guidance_name)
             if guidance is not None and guidance.is_file():
+                guidance_originals[guidance_name] = guidance.read_bytes()
                 content = guidance.read_text()
+                content = content.replace(
+                    "Read the linked `.summary.log` first.",
+                    "Use the inline result first. Read the linked `.summary.log` only when the result is insufficient.",
+                )
+                content = content.replace(
+                    "After code changes, create or replace `git-add.txt` at the repository root.",
+                    "After code changes, update the cumulative `git-add.txt` at the repository root.",
+                ).replace(
+                    "Never retain entries from an earlier manifest without reviewing them again.",
+                    "Recheck every carried file and its dependencies. Review changed or legacy entries again before resubmitting them. Never import history blindly.",
+                )
+                writer = f"python3 vibe_scripts/{provider}/write-git-add.py"
                 if "write-git-add.py" not in content:
-                    content += f"\nAfter reviewing manifest paths, run `python3 vibe_scripts/{provider}/write-git-add.py < /path/to/reviewed-manifest.txt`. This writes git-add.txt and a timestamped copy under notes/git-add-history/, preserving the previous recommendation. Exclude history from staging.\n"
+                    content += f"\nSave reviewed pathspecs with `{writer} < /path/to/reviewed-manifest.txt`.\n"
+                guidance_text = (
+                    "The writer retains unchanged pending files across tasks and drops clean or fully staged paths. "
+                    "Reconcile omissions and review the entire result. "
+                    f"Run `{writer} --check` before previewing. "
+                    "Keep snapshots and review state in `notes/git-add-history/` out of staging."
+                )
+                content = content.replace(
+                    "This writes git-add.txt and a timestamped copy under notes/git-add-history/, preserving the previous recommendation. Exclude history from staging.",
+                    guidance_text,
+                )
+                if f"{writer} --check" not in content:
+                    content += f"\n{guidance_text}\n"
                 content_by_name[guidance_name] = content.encode()
         for name, content in content_by_name.items():
             destination = safe(root, name)
@@ -932,7 +1139,18 @@ def install_usage_tracker(
                 and reviewed_makefile_sha256
             ):
                 matches_previous = digest(destination) == reviewed_makefile_sha256
-            if destination is None or not (
+            if name in guidance_originals:
+                if (
+                    not destination
+                    or destination.read_bytes() != guidance_originals[name]
+                ):
+                    raise ValueError(f"Guidance changed during refresh: {name}")
+                if (
+                    owned.get(name)
+                    != hashlib.sha256(guidance_originals[name]).hexdigest()
+                ):
+                    owned.pop(name, None)
+            elif destination is None or not (
                 resource_writable(root, provider, name) or matches_previous
             ):
                 raise ValueError(
@@ -944,6 +1162,8 @@ def install_usage_tracker(
             )
         if dry_run:
             print(f"{label} preview: {provider}, {len(assets)} assets, {root}")
+            if release:
+                print("\n".join(assets))
             return
         # Back up only authorized assets; the ordinary installer owns all others.
         previous = {
@@ -951,8 +1171,10 @@ def install_usage_tracker(
             for path, _ in assets.values()
         }
         old_receipt = receipt.read_bytes()
-        if reporting:
-            backup = receipt.parent / f"reporting-backup-{provider}-{time.time_ns()}"
+        if reporting or release:
+            backup = (
+                receipt.parent / f"{label.lower()}-backup-{provider}-{time.time_ns()}"
+            )
             backup.mkdir()
             for path, content in previous.items():
                 if content is not None:
@@ -970,18 +1192,19 @@ def install_usage_tracker(
             (backup / "RESTORE.txt").write_text(
                 f"Copy files/ back into {root}, preserving relative paths and permissions, then restore receipt.json to {receipt}. Remove only unchanged migration-created files listed in created.json. Stop agent sessions first.\n"
             )
-            print(f"Reporting backup: {backup}")
+            print(f"{label} backup: {backup}")
         try:
             for name, (path, content) in assets.items():
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(content)
                 if (
-                    (quality or reporting)
+                    (quality or reporting or release)
                     and path.name == "agent-verify.sh"
                     and previous[path] is None
                 ):
                     path.chmod(0o755)
-                owned[name] = digest(path)
+                if name not in guidance_originals or name in owned:
+                    owned[name] = digest(path)
             receipt.write_text(json.dumps(owned, indent=2) + "\n")
         except OSError:
             for path, content in previous.items():
@@ -1009,6 +1232,7 @@ def main():
             "usage-tracker",
             "quality-refresh",
             "reporting-refresh",
+            "release-refresh",
             "memory-hook-refresh",
             "memory-refresh",
             "memory-discover",
@@ -1081,6 +1305,7 @@ def main():
         "quality-refresh",
         "memory-hook-refresh",
         "reporting-refresh",
+        "release-refresh",
     }:
         install_usage_tracker(
             root,
@@ -1089,6 +1314,7 @@ def main():
             quality=args.operation == "quality-refresh",
             memory_hook=args.operation == "memory-hook-refresh",
             reporting=args.operation == "reporting-refresh",
+            release=args.operation == "release-refresh",
             previous_source=args.previous_source,
             reviewed_makefile_sha256=args.reviewed_makefile_sha256,
         )
@@ -1147,11 +1373,14 @@ def main():
             )
         try:
             owned = load(receipt)
+            preserve_project_files(root, args.provider, owned)
             parents = set()
             for relative, fingerprint in owned.items():
-                allowed = relative == (
-                    "AGENTS.md" if args.provider == "codex" else "CLAUDE.md"
-                ) or any(
+                allowed = relative in {
+                    "AGENTS.md" if args.provider == "codex" else "CLAUDE.md",
+                    skill_path(args.provider, "release-consistency"),
+                    skill_path(args.provider, "concise-logs"),
+                } or any(
                     relative.startswith(prefix)
                     for prefix in [
                         f".{args.provider}/",
@@ -1197,6 +1426,8 @@ def main():
                 lock.rmdir()
     if args.dry_run:
         if args.operation == "finish":
+            if not args.quality_only:
+                install_bundled_files(root, args.provider, True)
             configure_markdownlint(root, dry_run=True)
             configure_test_verification(root, args.provider, dry_run=True)
         print("explicitly skipped: managed receipts and validation during dry run")
@@ -1241,12 +1472,20 @@ def main():
         return
     try:
         prior, owned = load(before), load(receipt)
+        preserve_project_files(root, args.provider, owned)
+        installed = (
+            {}
+            if args.quality_only
+            else install_bundled_files(root, args.provider, False)
+        )
+        current.update(installed)
         receipt.write_text(
             json.dumps(
                 {
                     name: value
                     for name, value in current.items()
-                    if (name not in prior and recognizable(root / name, args.provider))
+                    if name in installed
+                    or (name not in prior and recognizable(root / name, args.provider))
                     or (name in owned and owned.get(name) == prior.get(name))
                 },
                 indent=2,

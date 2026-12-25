@@ -10,8 +10,16 @@ if [[ "$(basename -- "$SCRIPT_DIR")" == "codex" || "$(basename -- "$SCRIPT_DIR")
 	ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
 fi
 shift "$(($# > 0 ? 1 : 0))"
-if [[ "$MODE" != "report" && "$MODE" != "test" && "$MODE" != "fallow" && "$MODE" != "edited" && "$MODE" != "lint" && "$#" -gt 0 ]]; then
-	echo "Only edited, lint, test and fallow accept additional scope arguments" >&2
+if [[ "$MODE" == "release" ]]; then
+	cd "$ROOT"
+	if [[ ! -f "$SCRIPT_DIR/release.py" ]]; then
+		echo "Run the provider's full --refresh-managed install to add the release skill." >&2
+		exit 2
+	fi
+	exec python3 "$SCRIPT_DIR/release.py" "$@"
+fi
+if [[ "$MODE" != "capture" && "$MODE" != "report" && "$MODE" != "test" && "$MODE" != "fallow" && "$MODE" != "edited" && "$MODE" != "lint" && "$#" -gt 0 ]]; then
+	echo "Only edited, lint, test, fallow, report and capture accept additional arguments" >&2
 	exit 2
 fi
 MAKE_ARGS=()
@@ -32,7 +40,12 @@ run_if_available() {
 	fi
 }
 
-if [[ "$MODE" == "report" ]]; then
+if [[ "$MODE" == "capture" ]]; then
+	# A custom probe is not a controlled test run and cannot reuse its token.
+	unset VIBEHELPER_TEST_RUN
+	export VIBEHELPER_CAPTURE=1
+	python3 "$SCRIPT_DIR/ai-quality-wrapper.py" "$@"
+elif [[ "$MODE" == "report" ]]; then
 	python3 "$SCRIPT_DIR/ai-quality-wrapper.py" --label saved-failure --report-log "$1" "${@:2}"
 elif [[ "$MODE" == "fallow" ]]; then
 	python3 "$SCRIPT_DIR/fallow.py" report "$@"
@@ -100,6 +113,6 @@ elif [[ "$MODE" == "all" || "$MODE" == "verify" ]]; then
 	make "${MAKE_ARGS[@]}" verify-ai
 else
 	echo "Unknown mode: $MODE" >&2
-	echo "Usage: $0 [edited|all|verify|lint|typecheck|test|security|graph|fallow (--files PATH...|--all)]" >&2
+	echo "Usage: $0 [edited|all|verify|lint|typecheck|test|security|graph|fallow|release {status,manifest,compare,verify}|report LOG [--context-line N]|capture --label NAME -- COMMAND ARG...]" >&2
 	exit 2
 fi
