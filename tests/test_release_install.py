@@ -22,6 +22,9 @@ def test_dual_install_refresh_and_cleanup(tmp_path, monkeypatch, platform):
     put("Makefile", "# project targets\n")
     put(".github/workflows/release.yml", "# existing CI\n")
     put("records/previous.json", "{}")
+    tracker = Path("DEPLOYMENTS.md")
+    put(tracker, "# Checkout rollout\n\nProduction upload paused at 18/20.\n")
+    history = tracker.read_bytes()
     put(".codex/hooks/project.py", "# custom\n")
     home, binaries = tmp_path / "home", tmp_path / "bin"
     home.mkdir()
@@ -63,9 +66,12 @@ def test_dual_install_refresh_and_cleanup(tmp_path, monkeypatch, platform):
             "--no-omniroute",
         ]
         skill = Path(directory) / "skills/release-consistency/SKILL.md"
+        tracking = Path(directory) / "skills/deployment-tracker/SKILL.md"
+        template = ROOT / "templates/skills/deployment-tracker/SKILL.md"
         logging = Path(directory) / "skills/concise-logs/SKILL.md"
         preview = invoke(*command, "--dry-run")
         assert str(skill) in preview and str(logging) in preview
+        assert str(tracking) in preview and not tracking.exists()
         assert not skill.exists() and not logging.exists()
         invoke(*command)
         invoke("bash", installer / "part2.sh", "--refresh-managed")
@@ -75,7 +81,11 @@ def test_dual_install_refresh_and_cleanup(tmp_path, monkeypatch, platform):
         assert logging.read_bytes() == SCRIPT.with_name("concise-logs.md").read_bytes()
         assert logging.read_text().startswith("---\nname: concise-logs\n")
         receipt = Path(f".cache/vibehelper-install/{provider}.json")
-        assert str(logging) in json.loads(receipt.read_text())
+        owned = json.loads(receipt.read_text())
+        assert str(logging) in owned
+        assert tracking.read_bytes() == template.read_bytes()
+        assert str(tracking) in owned
+        assert str(tracker) not in owned
         check = [
             sys.executable,
             scripts / "sync-skills.py",
@@ -118,8 +128,13 @@ def test_dual_install_refresh_and_cleanup(tmp_path, monkeypatch, platform):
             "--provider",
             provider,
         ]
-        assert str(skill) in invoke(*refresh, "--dry-run")
+        tracking.unlink()
+        preview = invoke(*refresh, "--dry-run")
+        assert str(skill) in preview and str(tracking) in preview
+        assert not tracking.exists()
         assert "Release backup" in invoke(*refresh)
+        assert tracking.read_bytes() == template.read_bytes()
+        assert tracker.read_bytes() == history
         assert (scripts / "release.py").read_bytes() == SCRIPT.read_bytes()
         observations.append(
             json.loads(
@@ -129,6 +144,7 @@ def test_dual_install_refresh_and_cleanup(tmp_path, monkeypatch, platform):
         if provider == "claude":
             put(skill, "# customized\n")
             put(logging, "# project logging\n")
+            put(tracking, "# project tracker skill\n")
         instructions = Path("AGENTS.md" if provider == "codex" else "CLAUDE.md")
         custom = (instructions, page / "procedures.md", scripts / "sync-skills.py")
         for path in custom:
@@ -147,6 +163,12 @@ def test_dual_install_refresh_and_cleanup(tmp_path, monkeypatch, platform):
         )
         assert not Path(f"vibe_scripts/{provider}/release.py").exists()
     assert not Path(".agents/skills/release-consistency/SKILL.md").exists()
+    assert not Path(".agents/skills/deployment-tracker/SKILL.md").exists()
+    assert (
+        Path(".claude/skills/deployment-tracker/SKILL.md").read_text()
+        == "# project tracker skill\n"
+    )
+    assert tracker.read_bytes() == history
     assert not Path(".agents/skills/concise-logs/SKILL.md").exists()
     assert (
         Path(".claude/skills/concise-logs/SKILL.md").read_text()

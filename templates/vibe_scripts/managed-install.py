@@ -331,9 +331,11 @@ def skill_path(provider, name):
 def release_assets(provider):
     source = Path(__file__).parent
     skill = source.parent / "skills/release-consistency"
+    tracker = source.parent / "skills/deployment-tracker"
     return {
         f"vibe_scripts/{provider}/release.py": source / "release.py",
         skill_path(provider, "release-consistency"): skill / "SKILL.md",
+        skill_path(provider, "deployment-tracker"): tracker / "SKILL.md",
         f"agent/{provider}/release.md": skill / "references/release.md",
     }
 
@@ -367,7 +369,7 @@ def files(root, provider):
         f".{provider}",
         *(
             skill_path(provider, name)
-            for name in ("release-consistency", "concise-logs")
+            for name in ("release-consistency", "deployment-tracker", "concise-logs")
             if provider == "codex"
         ),
         f"agent/{provider}",
@@ -1379,6 +1381,7 @@ def main():
                 allowed = relative in {
                     "AGENTS.md" if args.provider == "codex" else "CLAUDE.md",
                     skill_path(args.provider, "release-consistency"),
+                    skill_path(args.provider, "deployment-tracker"),
                     skill_path(args.provider, "concise-logs"),
                 } or any(
                     relative.startswith(prefix)

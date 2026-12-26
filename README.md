@@ -35,6 +35,17 @@ target only when it exists. Each target has its own intended release, so a
 local change can be pending while production still matches its record.
 The skill runs offline on request. It never deploys or changes a release gate.
 
+## Track deployments
+
+Ask Codex or Claude Code to use [`deployment-tracker`](templates/skills/deployment-tracker/SKILL.md)
+to start or update `DEPLOYMENTS.md` in your project. For example, “Record that
+test passed on build 42. Production has 18 of 20 files verified. What’s next?”
+
+The tracker keeps each rollout’s steps, target versions, dated evidence and
+next action together. It works without release configuration. Asking for
+status reads the file without changing it. The project keeps its history
+through helper updates and cleanup.
+
 ## What you gain
 
 You spend less time repeating repo context, and future sessions have a place to

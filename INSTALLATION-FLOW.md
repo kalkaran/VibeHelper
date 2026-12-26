@@ -7,14 +7,15 @@ MCP server does not prove that a hook is trusted or a remote request works.
 
 ## Release consistency
 
-A full install or `--refresh-managed` installs the offline comparator, the
-`release-consistency` skill and `agent/<provider>/release.md`. Preview the
-paths with `--dry-run`. Part 2 alone can update the verifier without
-installing the skill. Run the full managed refresh if the verifier reports
-a missing comparator. Restart the provider to discover newly installed skills.
+A full install or `--refresh-managed` installs the offline comparator,
+`agent/<provider>/release.md` and two skills, `release-consistency` and
+`deployment-tracker`. Preview the paths with `--dry-run`. Part 2 alone can
+update the verifier without installing the skills. Run the full managed
+refresh if the verifier reports a missing comparator. Restart the provider
+to discover newly installed skills.
 
 To add just the release files to an existing managed installation, use
-the scoped refresh from the VibeHelper checkout. It previews four paths
+the scoped refresh from the VibeHelper checkout. It previews five paths
 and backs up the old files and receipt when applied. It leaves customized
 files in place and stops if they conflict. Omit `--dry-run` to apply the
 preview. Substitute `claude` for `codex` for Claude Code.
@@ -22,6 +23,9 @@ preview. Substitute `claude` for `codex` for Claude Code.
 ```sh
 python3 templates/vibe_scripts/managed-install.py release-refresh --provider codex --root /absolute/project --dry-run
 ```
+
+Ask `deployment-tracker` to start `DEPLOYMENTS.md` in the project root.
+Both providers share the file. The installer never writes or removes it.
 
 The project owns `.vibehelper/release.json`, its inventories and all release
 records. The installer never creates an environment, adds a release hook or
