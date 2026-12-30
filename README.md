@@ -583,10 +583,10 @@ adapter or recommendation does not mean its toolchain was installed.
 `--repo-only` skips global tools and quality-package installation while writing
 project files and wiring available tools. Codex can still set up project-scoped
 Humanizer, Unlazy and selected Impeccable skills in this mode.
-`--refresh-managed` skips global-tool and quality-package installation/upgrades.
-Codex's current implementation still calls its project skill setup in this mode,
-so Humanizer, Unlazy and selected/existing Impeccable setup can invoke `npx` and
-fetch or refresh skill packages. It is not a guarantee of an offline run.
+`--refresh-managed` skips package upgrades and Codex project skill downloads.
+It preserves existing skill locks, the global Codex Git hook and global Claude
+Graphify instructions. A normal Codex install reports when it checks Ponytail
+and limits each inventory call to ten seconds.
 Optional dashboards, LLM Council dependencies, provider credentials, Impeccable
 initialization and Codex hook trust remain separate setup steps.
 
@@ -914,6 +914,42 @@ require approval for unrelated work; a linter finding does not authorize it.
 This reduces scope drift without claiming the parser can enforce every agent
 decision.
 
+### Test the quality wrappers
+
+From a VibeHelper checkout with the Codex helper installed, run the focused
+suite before and after a tool upgrade. The tests use temporary projects,
+sample tool output and Python's JSON parser. They check that formatting stays
+within scope, remaining errors reach the summary and logs preserve exit codes.
+
+```sh
+./vibe_scripts/codex/agent-verify.sh test tests/test_quality_wrappers.py
+```
+
+For changes to the wrappers or installers, include the existing scope, parser,
+hook, test receipt and installer tests. The timeout test needs access to
+`ps` to find detached child processes.
+
+```sh
+./vibe_scripts/codex/agent-verify.sh test \
+  tests/test_quality_*.py tests/test_parsed_reporting.py \
+  tests/test_hook_error_details.py tests/test_deleted_file_reuse.py \
+  tests/test_test_verification.py tests/test_fallow.py \
+  CodexHelper/tests/quality_controls_test.py
+```
+
+To compare installed tool versions, run the optional integration tests in a
+checkout with Ruff, ShellCheck, shfmt, Biome, HTMLHint, markdownlint-cli2,
+PHP, PHPCS, PHPCBF and PHPStan available. The tests use disposable source
+files and the checkout's tool directories. They check broken and valid inputs
+and verify that formatting a second time leaves files unchanged.
+
+```sh
+./vibe_scripts/codex/agent-verify.sh test tests/real_quality_tools.py
+```
+
+These are maintainer tests. Projects using VibeHelper can run their checks
+without copying this suite.
+
 ## After install
 
 Restart Codex or Claude Code in the configured repo so it reloads the new files.
@@ -942,9 +978,8 @@ security-sensitive or cross-project changes. Each verifier selects its own
 Makefile. The project root Makefile is preserved.
 
 Existing installs can use `--refresh-managed` to refresh managed instructions
-and hooks while skipping global-tool and quality-package updates. Codex's
-[project skill setup exception](#prerequisites-and-installation-modes) still
-applies. `--force` also updates installed packages.
+and hooks while skipping global-tool and quality-package updates.
+`--force` also updates installed packages.
 Legacy shared scripts and root targets remain available for manual review; new
 commands use provider-specific paths. Cleanup preserves shared project data
 and the other provider. See each helper README for the retained files.
@@ -959,8 +994,7 @@ and the other provider. See each helper README for the retained files.
 See [the maintained flow and evidence](INSTALLATION-FLOW.md) for installer phases,
 component states, migration, repair hooks, and verification limits.
 
-Use `--refresh-managed` to refresh helper files, subject to the
-[Codex project skill setup exception](#prerequisites-and-installation-modes).
+Use `--refresh-managed` to refresh helper files.
 `--force` still refreshes installed tools through their detected package manager.
 Semgrep integration has been retired; `--security-scan` is unsupported. Existing
 global binaries are left installed. Custom security checks remain project-owned.
@@ -969,7 +1003,11 @@ global binaries are left installed. Custom security checks remain project-owned.
 
 The bundled `concise-logs` skill guides script creation, verbose checks and log
 diagnosis. Both installers add it to the provider's project skills directory;
-`skills-check` reports its presence. Complete evidence stays on disk. Agents use
+`skills-check` reports bundled skills, duplicate copies, local versions or hashes
+and plugin status for installed providers. Reviewed versions appear for
+comparison only. For a file-only check, run
+`python3 vibe_scripts/codex/sync-skills.py --check --no-plugins`.
+Complete evidence stays on disk. Agents use
 the inline result first, then saved summaries and targeted context if needed.
 
 Use normal controlled modes for quality checks. For custom shell or SSH probes:

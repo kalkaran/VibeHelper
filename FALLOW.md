@@ -1,16 +1,16 @@
 # Fallow advisory lint
 
 Standard installation includes Fallow for JavaScript and TypeScript projects.
-The normal `lint-ai` run adds advisory dead-code and duplication reports after
-existing linters. Existing lint coverage and failures are preserved. Fallow
-findings return zero; failed analysis remains an error.
+Run dead-code and duplication analysis explicitly. Findings are advisory and
+return zero. Failed analysis returns an error.
 
 ## Installation
 
 Both providers and both platforms install Fallow during quality setup, without
 a Fallow opt-in flag. The installer reuses `node_modules/.bin/fallow` when present;
-otherwise it installs `fallow@3.33.1` under
-`.cache/vibehelper-tools/fallow/3.33.1/`. Node 22 or newer and npm are required.
+otherwise it installs `fallow@4.1.0` under
+`.cache/vibehelper-tools/fallow/4.1.0/`. Node 22 or newer and npm are required.
+Package-free refreshes can reuse the previous 3.33.1 cache.
 Missing prerequisites or installation failures are reported as unavailable;
 other installer work continues. No analysis runs during installation.
 
@@ -24,34 +24,41 @@ Existing package controls still apply: `--dry-run` previews installation;
 changes. Disabling quality wiring skips this integration. Projects without
 JavaScript or TypeScript sources skip installation.
 
-## Default lint and scope
+## Update an installed wrapper
 
-From the project root:
+For a project with a Fallow-capable verifier, run this from the VibeHelper
+checkout. Replace the project path and use `claude` for the Claude installation.
 
 ```bash
-make -f vibe_scripts/codex/Makefile lint-ai
+python3 templates/vibe_scripts/managed-install.py fallow-refresh --provider codex --root /path/to/project --dry-run
 ```
 
-Use the Claude provider directory for Claude. Fallow uses the active provider
-session's recorded edit paths. It does not select unrelated working-tree changes
-or other sessions. Session edits can span several tasks; use explicit paths when
-a session contains unrelated work.
+Remove `--dry-run` to apply. The command updates the existing, receipt-owned
+`fallow.py` and its receipt entry. It preserves hooks, Make targets and package
+files. The printed backup directory contains the previous wrapper and receipt.
+A repeat run reports that the wrapper is current. If restoring a backup, check
+for subsequent edits to the wrapper and receipt first. Projects using Fallow 4
+need the compatible wrapper.
 
-Automatic scope requires an exported session identifier matching an existing
-quality-hook record (`CODEX_THREAD_ID` or `CODEX_SESSION_ID` for Codex;
-`CLAUDE_SESSION_ID` where provided by the Claude launcher). When that identifier
-or recorded edits are unavailable, lint prints `not_checked` and suggests the
-scoped command below. Claude launchers that do not export an identifier need this
-explicit command. Missing Fallow also reports unavailable without blocking
-ordinary lint. Neither case establishes Fallow coverage.
+For a maintainer rehearsal, place the real binaries in
+`.cache/fallow-test/<version>/node_modules/.bin/fallow` for versions 3.33.1
+and 4.1.0. With both providers installed, the following test exercises the
+template, installed verifiers and refreshed copies in disposable projects.
+
+```bash
+./vibe_scripts/codex/agent-verify.sh test tests/test_fallow.py::test_live_fallow_reports_preserve_sources_and_config
+```
+
+## Run a scoped report
+
+From the project root:
 
 ```bash
 ./vibe_scripts/codex/agent-verify.sh fallow --files src/tracking.ts src/events
 ```
 
-Agents should use that command when dead-code or duplication analysis would help
-the current task, especially when automatic scope is unavailable. For a requested
-project-wide audit, use `fallow --all` instead. Explicit reports return nonzero
+Use the Claude provider directory for Claude. For a requested project-wide
+audit, pass `fallow --all` to the verifier. Explicit reports return nonzero
 for missing tools, empty source scopes or failed analyses.
 
 Fallow analyzes the full project using existing configuration, then VibeHelper
@@ -60,9 +67,9 @@ matching locations. Full reports remain in `.cache/ai-quality/`; displayed
 findings do not establish project-wide coverage or authorize unrelated cleanup.
 Coverage diagnostics remain visible.
 
-`verify-ai` includes Fallow when it invokes `lint-ai`. Formatting and edit hooks
-do not run Fallow. There are no automatic fixes, design reviews, health gates,
+Ordinary lint, verification and edit hooks leave Fallow to the explicit command.
+There are no automatic fixes, design reviews, health gates,
 configuration changes or baseline updates.
 
 See the [Fallow repository](https://github.com/fallow-rs/fallow) for native behavior.
-The integration was tested with version 3.33.1.
+The integration was tested with versions 3.33.1 and 4.1.0.

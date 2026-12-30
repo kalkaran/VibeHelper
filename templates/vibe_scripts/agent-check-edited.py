@@ -1319,13 +1319,7 @@ def main() -> int:
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_text(str(time.time_ns()), encoding="utf-8")
     print(json.dumps(value) if args.json else QUALITY.render_result(value))
-    return (
-        0
-        if value["status"] == "passed" or value.get("explicitly_skipped")
-        else 2
-        if value["status"] == "not_checked"
-        else 1
-    )
+    return QUALITY.check_exit_code(value)
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -26,17 +27,23 @@ def deletion_hook(tmp_path, monkeypatch, request):
     makefile.write_text("test-ai:\n\t@touch .cache/tests-started\n\t@false\n")
     calls = []
 
-    def check(root, paths, **kwargs):
-        calls.append(paths)
-        return hook.QUALITY.result("passed", "edited files", [], command_count=1)
+    def run_tool(command, *, label, **kwargs):
+        assert label in {"format-ruff-edited", "lint-ruff-edited"}
+        calls.append(shlex.split(command[0]))
+        return hook.QUALITY.result("passed", label, [], command_count=1)
 
     def forbidden(*args, **kwargs):
         pytest.fail("Automatic hook attempted a test run or full test fingerprint")
 
-    monkeypatch.setattr(hook.CHECKER, "check_files", check)
+    # The checker filters deleted paths. Observe only commands it would execute.
+    monkeypatch.setattr(
+        hook.CHECKER,
+        "executable",
+        lambda root, name: "ruff" if name == "ruff" else None,
+    )
     monkeypatch.setattr(hook, "test_signature", forbidden)
     monkeypatch.setattr(hook, "test_receipt", forbidden)
-    monkeypatch.setattr(hook.QUALITY, "run_quality", forbidden)
+    monkeypatch.setattr(hook.QUALITY, "run_quality", run_tool)
     payload = {"session_id": "deletions"}
     hook.handle(tmp_path, provider, "SessionStart", payload)
     (tmp_path / "deleted.py").unlink()
@@ -52,8 +59,15 @@ def state_path(root):
     return next((root / ".cache/quality-sessions").glob("*.json"))
 
 
+def ruff_commands(name):
+    return [
+        ["ruff", action, "--force-exclude", f"./{name}"]
+        for action in ("format", "check")
+    ]
+
+
 def test_deletion_only_is_honestly_skipped_without_tests(deletion_hook, capsys):
-    _, root, _, provider, calls = deletion_hook
+    _, root, _, _, calls = deletion_hook
     for _ in range(5):
         assert event(deletion_hook) == {}
     state = json.loads(state_path(root).read_text())
@@ -63,13 +77,17 @@ def test_deletion_only_is_honestly_skipped_without_tests(deletion_hook, capsys):
     assert state["history"][-1]["command_count"] == 0
     assert calls == []
     assert not (root / ".cache/tests-started").exists()
-    assert f"vibe_scripts/{provider}/Makefile test-ai" in capsys.readouterr().err
+    assert capsys.readouterr().err == ""
 
 
 def test_post_delete_does_not_check_absent_file(deletion_hook):
-    *_, calls = deletion_hook
+    _, root, _, _, calls = deletion_hook
     result = event(deletion_hook, "PostToolUse", {"path": "deleted.py"})
-    assert "Tests were not run" in result["hookSpecificOutput"]["additionalContext"]
+    assert result == {}
+    state = json.loads(state_path(root).read_text())
+    assert state["paths"] == ["deleted.py"]
+    assert state["status"] == "not_checked"
+    assert state["history"][-1]["command_count"] == 0
     assert calls == []
 
 
@@ -85,9 +103,9 @@ def test_move_checks_destination_and_retains_old_path(deletion_hook, via_patch):
         else {"old_path": "source.py", "new_path": "renamed.py"}
     )
     event(deletion_hook, "PostToolUse", inputs)
-    assert calls == [["renamed.py"]]
+    assert calls == ruff_commands("renamed.py")
     assert event(deletion_hook) == {}
-    assert calls[-1] == ["renamed.py"]
+    assert calls == ruff_commands("renamed.py") * 2
     assert json.loads(state_path(root).read_text())["paths"] == [
         "deleted.py",
         "renamed.py",
@@ -99,7 +117,7 @@ def test_shell_move_is_discovered_at_stop(deletion_hook):
     _, root, _, _, calls = deletion_hook
     (root / "source.py").rename(root / "renamed.py")
     assert event(deletion_hook) == {}
-    assert calls == [["renamed.py"]]
+    assert calls == ruff_commands("renamed.py")
 
 
 @pytest.mark.parametrize("status", ["findings", "tool_failure", "not_checked"])
@@ -109,8 +127,8 @@ def test_mixed_deletion_preserves_existing_file_failure(
     hook, root, _, _, _ = deletion_hook
     (root / "source.py").write_text("changed")
     monkeypatch.setattr(
-        hook.CHECKER,
-        "check_files",
+        hook.QUALITY,
+        "run_quality",
         lambda *a, **k: hook.QUALITY.result(status, "edited files", ["real failure"]),
     )
     result = event(deletion_hook)
@@ -123,7 +141,7 @@ def test_deletion_does_not_hide_missing_baseline(deletion_hook):
     state_path(root).unlink()
     event(deletion_hook, "PostToolUse", {"path": "deleted.py"})
     result = event(deletion_hook)
-    assert result["decision"] == "block"
+    assert result.get("decision") == "block"
     assert "baseline is missing" in result["reason"]
 
 
@@ -132,7 +150,7 @@ def test_restored_file_is_checked(deletion_hook):
     assert event(deletion_hook) == {}
     (root / "deleted.py").write_text("restored")
     assert event(deletion_hook) == {}
-    assert calls == [["deleted.py"]]
+    assert calls == ruff_commands("deleted.py")
 
 
 def test_old_failed_receipt_and_session_caches_do_not_block(deletion_hook):
@@ -146,6 +164,12 @@ def test_old_failed_receipt_and_session_caches_do_not_block(deletion_hook):
     receipt.write_text('{"status": "tool_failure"}')
     assert event(deletion_hook) == {}
     state = json.loads(path.read_text())
-    assert "deletion_tests" not in state
-    assert "verified_inputs" not in state
+    assert state["status"] == "not_checked"
+    assert state["attempts"] == 0
     assert calls == []
+    assert not (root / ".cache/tests-started").exists()
+    # Legacy test state must neither block a deletion nor bypass a later check.
+    (root / "deleted.py").write_text("restored")
+    assert event(deletion_hook) == {}
+    assert calls == ruff_commands("deleted.py")
+    assert json.loads(receipt.read_text()) == {"status": "tool_failure"}

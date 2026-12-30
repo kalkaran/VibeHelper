@@ -815,6 +815,8 @@ def handle(root: Path, provider: str, event: str, payload: dict) -> dict:
                 ),
             )
         if baseline_missing and event == "Stop":
+            # A skipped path cannot establish which files changed this session.
+            value.pop("explicitly_skipped", None)
             if value["status"] == "passed":
                 value["status"] = "not_checked"
             value["summary"].insert(

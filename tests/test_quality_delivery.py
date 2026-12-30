@@ -3,7 +3,6 @@
 import importlib.util
 import json
 import os
-import shlex
 import shutil
 import subprocess
 import sys
@@ -657,40 +656,23 @@ def test_ignore_lookup_failure_does_not_run_checks(tmp_path, monkeypatch):
     assert "lookup failed" in result["summary"][0]
 
 
-@pytest.mark.parametrize("platform", ["MacOS", "WSL"])
-@pytest.mark.parametrize(
-    "command,flag",
-    [
-        ("npx biome check --write --max-diagnostics=none", "--write"),
-        ("markdownlint-cli2 --fix", "--fix"),
-    ],
-)
-def test_generated_formatter_retains_post_fix_verification(
-    tmp_path, platform, command, flag
-):
-    source = (TEMPLATES.parents[1] / "CodexHelper" / platform / "part2.sh").read_text()
-    functions = []
-    for name in ("selected_files_command", "fixer_verify_cmd"):
-        start = source.index(name + "() {")
-        functions.append(source[start : source.index("\n}", start) + 2])
-    result = subprocess.run(
-        [
-            "bash",
-            "-c",
-            "\n".join(functions)
-            + '\nfixer_verify_cmd "$(selected_files_command .md "$1")"',
-            "fixture",
-            command,
-        ],
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr
-    verified = shlex.split(result.stdout)[-1]
-    assert flag not in shlex.split(verified)
-    assert "--list-files .md" in verified
+@pytest.mark.parametrize("entry", ["install.sh", "MacOS/part2.sh", "WSL/part2.sh"])
+def test_install_fixer_option_removed(tmp_path, entry):
+    installer = TEMPLATES.parents[1] / "CodexHelper" / entry
+    for flag in ("--no-fix", "--fix"):
+        result = subprocess.run(
+            ["bash", str(installer), flag, "--help"],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if flag == "--fix":
+            assert result.returncode == 2
+            assert "Unknown option: --fix" in result.stderr
+        else:
+            assert result.returncode == 0, result.stderr
+            assert "--fix" not in result.stdout and "--no-fix" not in result.stdout
 
 
 def test_concurrent_lock_contention_is_bounded(tmp_path):
@@ -868,19 +850,20 @@ def test_fresh_hook_then_generated_edited_target_uses_session_scope(
         )
         assert blocked.returncode == 2
         assert "BLOCKED:" in blocked.stdout
-    quality_flags = ["--yes", "--no-install", "--no-fix"] if provider == "codex" else []
+    quality_flags = ["--no-install"] if provider == "codex" else []
     generated = subprocess.run(
         ["bash", str(root / helper / platform / "part2.sh"), "--wire", *quality_flags],
         check=False,
         cwd=repo,
         env=env,
-        input="",
+        input="y\n",
         capture_output=True,
         text=True,
         timeout=45,
     )
     assert generated.returncode == 0, generated.stdout + generated.stderr
     if provider == "codex":
+        assert "Run these automatic fixers now?" not in generated.stdout
         assert ".unlazy/" in (repo / ".gitignore").read_text().splitlines()
         assert (
             "--extend-exclude" not in (repo / "vibe_scripts/codex/Makefile").read_text()
@@ -896,6 +879,7 @@ def test_fresh_hook_then_generated_edited_target_uses_session_scope(
     )
     assert full_lint.returncode == 0, full_lint.stdout + full_lint.stderr
     checked_paths = Path(env["BOUNDARY_LOG"]).read_text().splitlines()
+    assert "--fix" not in checked_paths
     assert "./source.sh" in checked_paths and "./README.md" in checked_paths
     assert not any("private/" in name or ".unlazy/" in name for name in checked_paths)
     git(repo, "add", ".")

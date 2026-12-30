@@ -19,7 +19,6 @@ REPO_ROOT=""
 CODEX_CONFIG_FLAG="--no-apply-codex-config"
 QUALITY_INSTALL_MODE=""
 QUALITY_WIRE_MODE=""
-QUALITY_FIX_MODE=""
 PART1_ONLY_ARGS=()
 
 log() { printf '\033[1;34m[codex-helper]\033[0m %s\n' "$*"; }
@@ -46,8 +45,6 @@ Options:
   --no-install          Do not install missing quality tools in part 2.
   --wire                Write/update the quality Makefile in part 2.
   --no-wire             Do not write the quality Makefile in part 2.
-  --fix                 Run safe automatic formatters after part 2 wiring.
-  --no-fix              Do not run automatic formatters during setup.
   --apply-codex-config  Allow part 1 to update the global Codex config.
   --no-apply-codex-config
                         Keep the global Codex config unchanged (default).
@@ -151,12 +148,7 @@ while [[ $# -gt 0 ]]; do
 		QUALITY_WIRE_MODE="--no-wire"
 		shift
 		;;
-	--fix)
-		QUALITY_FIX_MODE="--fix"
-		shift
-		;;
-	--no-fix)
-		QUALITY_FIX_MODE="--no-fix"
+	--no-fix) # Accepted by older install scripts.
 		shift
 		;;
 	--apply-codex-config)
@@ -325,7 +317,6 @@ if [[ -z "$QUALITY_WIRE_MODE" && "$FRESH_INSTALL" -ne 1 ]]; then
 	QUALITY_WIRE_MODE="--wire"
 fi
 [[ -n "$QUALITY_WIRE_MODE" ]] && PART2_ARGS+=("$QUALITY_WIRE_MODE")
-[[ -n "$QUALITY_FIX_MODE" ]] && PART2_ARGS+=("$QUALITY_FIX_MODE")
 
 if [[ "$REFRESH_MANAGED" == "1" ]]; then
 	if [[ "$FORCE" == "1" || "$FRESH_INSTALL" == "1" ]]; then

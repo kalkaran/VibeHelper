@@ -18,7 +18,6 @@ FALLOW_INSTALL=1
 FINAL_EXIT_CODE=0
 WIRE_MODE="ask"    # ask | yes | no
 INSTALL_MODE="ask" # ask | yes | no
-FIX_MODE="ask"     # ask | yes | no
 FRESH_INSTALL=0
 REPO_ROOT=""
 PYTHON_INDEX_URL="${UV_DEFAULT_INDEX:-${PIP_INDEX_URL:-}}"
@@ -41,8 +40,6 @@ Options:
   --no-install       Do not install tools; recommendations/wiring only.
   --wire             Write/update Makefile using only currently available checks.
   --no-wire          Do not write Makefile; recommendations only.
-  --fix              Run safe automatic format/fix commands after wiring.
-  --no-fix           Do not run automatic format/fix commands.
   --python-index-url URL
                      Use a Python package mirror for uv/pipx installs.
   --repo PATH        Run against a specific repo/path.
@@ -51,9 +48,7 @@ Options:
 Design:
   - Prompts before installing missing dev quality tools unless --yes/--install is used.
   - --fresh-install is equivalent to --install --wire; existing Makefile is backed up.
-  - Automatic format/fix commands run only after an interactive prompt or explicit --fix.
   - Refreshes tool detection after installation before wiring checks.
-  - Prompts to run safe automatic fixers after wiring unless --no-fix is used.
   - Keeps installs scoped to dev tooling.
   - Creates Makefile targets only for checks that actually exist.
   - Creates AI-capped *-ai targets that write full logs under .cache/ai-quality/.
@@ -108,12 +103,7 @@ while [[ $# -gt 0 ]]; do
 		WIRE_MODE="no"
 		shift
 		;;
-	--fix)
-		FIX_MODE="yes"
-		shift
-		;;
-	--no-fix)
-		FIX_MODE="no"
+	--no-fix) # Accepted by older install scripts.
 		shift
 		;;
 	--python-index-url)
@@ -148,7 +138,6 @@ if [[ "$REFRESH_MANAGED" == "1" ]]; then
 	FORCE=1
 	FRESH_INSTALL=0
 	INSTALL_MODE="no"
-	FIX_MODE="no"
 	WIRE_MODE="yes"
 	log "explicitly skipped: all package changes (--refresh-managed)."
 fi
@@ -1415,100 +1404,6 @@ BIOMEJSON
 	log "Wrote biome.json."
 }
 
-warn_fixers_scope() {
-	warn "Automatic fixers may rewrite files across the entire codebase."
-	warn "Commands that will run:"
-	local cmd
-	for cmd in "${FORMAT_CMDS[@]}"; do
-		warn "  $cmd"
-	done
-}
-
-should_run_fixers() {
-	if [[ ${#FORMAT_CMDS[@]} -eq 0 ]]; then
-		return 1
-	fi
-	case "$FIX_MODE" in
-	yes)
-		warn_fixers_scope
-		return 0
-		;;
-	no) return 1 ;;
-	esac
-	if [[ "$YES" -eq 1 ]]; then
-		return 1
-	fi
-	warn_fixers_scope
-	ask_yn "Run these automatic fixers now?" "n"
-}
-
-fixer_verify_cmd() {
-	local cmd="$1"
-	case "$cmd" in
-	*biome\\\ check\\\ --write\\\ *)
-		printf '%s\n' "${cmd/biome\\ check\\ --write/biome\\ check}"
-		;;
-	*markdownlint-cli2\\\ --fix*)
-		printf '%s\n' "${cmd/\\ --fix/}"
-		;;
-	*npx\ biome\ check\ --write\ *)
-		printf '%s\n' "${cmd/biome check --write/biome check}"
-		;;
-	*biome\ check\ --write\ *)
-		printf '%s\n' "${cmd/biome check --write/biome check}"
-		;;
-	*markdownlint-cli2\ --fix\ *)
-		printf '%s\n' "${cmd/ --fix/}"
-		;;
-	ruff\ format\ *)
-		printf '%s\n' "${cmd/ruff format/ruff format --check}"
-		;;
-	*)
-		return 1
-		;;
-	esac
-}
-
-run_fixers_now() {
-	if [[ ${#FORMAT_CMDS[@]} -eq 0 ]]; then
-		log "No automatic fixers are available for this repo."
-		return 0
-	fi
-
-	if ! should_run_fixers; then
-		log "Automatic fixers skipped."
-		return 0
-	fi
-
-	echo
-	log "Running safe automatic fixers."
-	local cmd verify_cmd failed=0
-	for cmd in "${FORMAT_CMDS[@]}"; do
-		printf '+ %s\n' "$cmd"
-		if [[ "$DRY_RUN" -eq 1 ]]; then
-			continue
-		fi
-		if ! bash -lc "$cmd"; then
-			verify_cmd="$(fixer_verify_cmd "$cmd" 2>/dev/null || true)"
-			if [[ -n "$verify_cmd" ]]; then
-				printf '+ %s\n' "$verify_cmd"
-				if bash -lc "$verify_cmd"; then
-					log "Fixer completed after applying changes: $cmd"
-					continue
-				fi
-			fi
-			failed=1
-			warn "Fixer still reports issues after applying changes: $cmd"
-		fi
-	done
-
-	if [[ "$failed" -eq 1 ]]; then
-		warn "Automatic fixers ran, but at least one tool still reported issues that need manual review."
-	else
-		log "Automatic fixers completed."
-	fi
-}
-
 print_detection
 print_recommendations
 install_missing_quality_tools
@@ -1556,7 +1451,6 @@ fi
 ensure_cache_gitignored
 write_biome_config
 write_makefile
-run_fixers_now
 
 if [[ "$DRY_RUN" -eq 0 ]]; then
 	echo

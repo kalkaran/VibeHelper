@@ -48,6 +48,22 @@ def parse_text_diagnostics(
         line = re.sub(r"\x1b\[[0-9;]*m", "", raw).strip()
         if not line:
             continue
+        progress = re.fullmatch(r"Linting: (\d+ files?)", line)
+        if progress:
+            records.append(f"log:{number}: {progress[1]} checked")
+            continue
+        html = re.fullmatch(
+            r"(.+): line (\d+), col (\d+), (error|warning) - (.+) \(([\w-]+)\)", line
+        )
+        if html:
+            path, row, column, level, message, rule = html.groups()
+            line = diagnostic(path, row, column, level, rule, message)
+        php = re.fullmatch(
+            r"(?:PHP )?(Parse error|Fatal error):\s+(.+) in (.+) on line (\d+)", line
+        )
+        if php:
+            kind, message, path, row = php.groups()
+            line = f"{path}:{row} {kind}: {message}"
         if re.match(r"^[A-Z][A-Z0-9_]*_PASS(?::|$)", line):
             records.append(f"PASS: {line}")
             continue
@@ -69,11 +85,13 @@ def parse_text_diagnostics(
         if source and re.match(r"\d+:\d+\s", line):
             line = source + ":" + line
         counts = re.search(
-            r"\b\d+ (?:passed|failed|skipped|issues?|errors?|warnings?|files? (?:left unchanged|reformatted))\b",
+            r"\b(?:Checked \d+ files?|\d+ (?:passed|failed|skipped|issues?|problems?|errors?|warnings?|files? (?:left unchanged|reformatted)))\b",
             line,
         )
-        diagnostic = (
-            re.match(
+        is_diagnostic = (
+            html
+            or php
+            or re.match(
                 r"(?:FAILED |ERROR |E\s+|error(?:\[|:)|warning(?:\[|:)|panic:)", line
             )
             or re.search(r"(?:^|\s)[\w./-]+:\d+(?::\d+)?:?\s+\S", line)
@@ -83,13 +101,13 @@ def parse_text_diagnostics(
             or re.match(r"(?:Expected|Received|Actual|Caused by):", line, re.IGNORECASE)
             or re.match(r"(?:FAIL|FAILURES|error|UNPARSED|REVIEW)\s*[: ]\s*\S", line)
         )
-        if (diagnostic or counts) and line not in seen:
+        if (is_diagnostic or counts) and line not in seen:
             seen.add(line)
             records.append(f"log:{number}: {line}")
-        elif not (diagnostic or counts) and not (
+        elif not (is_diagnostic or counts) and not (
             raw.startswith(">")
             or re.match(
-                r"[.FsEx%\d \[\]]+$|(?:markdownlint-cli2 v|Finding: |Linting: \d+ files|platform |rootdir:|plugins:|collected |tests/|tmp_path =|source =|exit_code=)",
+                r"[.FsEx%\d \[\]]+$|(?:markdownlint-cli2 v|Finding: |platform |rootdir:|plugins:|collected |tests/|tmp_path =|source =|exit_code=)",
                 line,
             )
         ):
@@ -740,8 +758,19 @@ def run_quality(
     return value
 
 
+def check_exit_code(value: dict) -> int:
+    """Map the combined check status to the edited-file CLI's exit code."""
+    if value["status"] == "passed" or value.get("explicitly_skipped"):
+        return 0
+    return 2 if value["status"] == "not_checked" else 1
+
+
 def save_summary(value: dict, *, root: Path, max_lines: int = 30) -> None:
     """Keep a bounded entry point beside complete diagnostic evidence."""
+    # Keep raw tool codes even when their diagnostics override a zero exit.
+    combined = "returncode" not in value
+    if combined:
+        value["returncode"] = check_exit_code(value)
     if value.get("summary_log"):
         path = Path(value["summary_log"])
     elif value.get("log"):
@@ -768,6 +797,8 @@ def save_summary(value: dict, *, root: Path, max_lines: int = 30) -> None:
         value.pop("summary_log", None)
         value["status"] = "tool_failure"
         value.pop("explicitly_skipped", None)
+        if combined:
+            value["returncode"] = check_exit_code(value)
         value["summary"].insert(
             0,
             f"Cannot save summary log: {one_line(exc)}. Check disk space and permissions.",

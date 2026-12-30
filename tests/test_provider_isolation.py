@@ -41,6 +41,75 @@ def snapshot(path):
     }
 
 
+@pytest.mark.parametrize("base", ["CodexHelper", "ClaudeHelper", ""])
+def test_local_skill_inventory(tmp_path, monkeypatch, base):
+    template = ROOT / base / "templates"
+    module = load_module(template / "vibe_scripts/sync-skills.py")
+    monkeypatch.setattr(module, "ROOT", tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "vibe_scripts/codex").mkdir(parents=True)
+    metadata = json.loads((template / "skills-lock.json").read_text())
+    for kind in ("skills", "plugins"):
+        for name, entry in metadata[kind].items():
+            assert entry.get("reviewedVersion") == module.DEFAULT_LOCK[kind][name].get(
+                "reviewedVersion"
+            )
+    lock = module.deep_merge(module.DEFAULT_LOCK, metadata)
+    for folder in (".codex", ".agents"):
+        write(tmp_path / f"home/{folder}/skills/graphify/SKILL.md", "graphify")
+    write(
+        tmp_path / ".agents/skills/humanizer/SKILL.md",
+        "---\nname: humanizer\n  version: '2.9.1'\n---\n",
+    )
+    (tmp_path / ".agents/skills/impeccable").mkdir()
+    write(
+        tmp_path / ".agents/skills/release-consistency/SKILL.md",
+        "---\nname: release-consistency\n---\n",
+    )
+    before = snapshot(tmp_path)
+    calls = []
+
+    def inventory(command, **kwargs):
+        calls.append(command)
+        assert kwargs["timeout"] == 10
+        data = {
+            "installed": [
+                {"pluginId": "ponytail@ponytail", "version": "5.4.0", "enabled": False}
+            ],
+            "available": [{"pluginId": "i-have-adhd@i-have-adhd"}],
+        }
+        return subprocess.CompletedProcess(command, 0, json.dumps(data), "")
+
+    monkeypatch.setattr(module.shutil, "which", lambda tool: tool)
+    monkeypatch.setattr(module.subprocess, "run", inventory)
+    findings = module.collect_findings(lock, "all", False)
+    assert not calls and {item.provider for item in findings} == {"codex"}
+    by_name = {item.name: item for item in module.collect_findings(lock, "all", True)}
+    assert len(calls) == 1
+    assert by_name["graphify"].status == "duplicate"
+    assert by_name["humanizer"].status == "review"
+    assert not module.should_update(
+        by_name["humanizer"], force=False, allow_manual=True
+    )
+    assert "2.9.1 (reviewed 5.0.2)" in by_name["humanizer"].detail
+    assert by_name["impeccable"].status == "missing" and by_name["impeccable"].action
+    assert by_name["deployment-tracker"].status == "missing"
+    assert by_name["release-consistency"].status == "ok"
+    assert by_name["ponytail"].status == "disabled"
+    assert by_name["i-have-adhd"].status == "missing"
+
+    def timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired("codex", 10)
+
+    monkeypatch.setattr(module.subprocess, "run", timeout)
+    assert all(
+        f.status == "unknown"
+        for f in module.collect_findings(lock, "all", True)
+        if f.kind == "plugin"
+    )
+    assert snapshot(tmp_path) == before
+
+
 @pytest.mark.parametrize("platform", ["MacOS", "WSL"])
 @pytest.mark.parametrize("order", [("codex", "claude"), ("claude", "codex")])
 def test_provider_install_upgrade_and_cleanup(tmp_path, platform, order):
@@ -160,8 +229,9 @@ def test_provider_install_upgrade_and_cleanup(tmp_path, platform, order):
         ).read_text()
         assert f"make -f vibe_scripts/{provider}/Makefile edited-ai" in instructions
         assert f"/agent/{provider}/" in instructions
-        assert f"python3 vibe_scripts/{provider}/omniroute.py ask" in instructions
-        assert (repo / "agent" / provider / "omniroute.md").is_file()
+        assert f"/agent/{provider}/omniroute.md" in instructions
+        guide = (repo / "agent" / provider / "omniroute.md").read_text()
+        assert f"python3 vibe_scripts/{provider}/omniroute.py ask" in guide
         hook_name = "post_edit_check.py"
         hook_source = (repo / f".{provider}/hooks/{hook_name}").read_text()
         assert "quality-hook.py" in hook_source and provider in hook_source
@@ -185,7 +255,13 @@ def test_provider_install_upgrade_and_cleanup(tmp_path, platform, order):
             env | {"CHECK_EXIT": "7"},
             success=False,
         )
-        assert result.returncode != 0 and "npm-check:" in result.stdout
+        assert result.returncode != 0 and "UNPARSED FAILURE" in result.stdout
+        # Follow the full target's evidence to the failed child command.
+        target = result.stdout.split("[ai-quality] full log: ", 1)[1].splitlines()[0]
+        child = (repo / target).read_text().split("Full result: ", 1)[1].splitlines()[0]
+        evidence = json.loads((repo / child).read_text())
+        assert evidence["returncode"] == 7
+        assert "npm-check:test" in (repo / evidence["log"]).read_text()
         # The moved wiki and skills scripts must still resolve the project root.
         run(["make", "-f", f"vibe_scripts/{provider}/Makefile", "wiki-ai"], repo, env)
         module = load_module(scripts / "sync-skills.py")
@@ -201,7 +277,7 @@ def test_provider_install_upgrade_and_cleanup(tmp_path, platform, order):
             assert (
                 repo / "codebase-wiki" / name
             ).read_text() == f"# User memory: {name}\n"
-        run([str(scripts / "agent-verify.sh"), "lint"], repo, env)
+        run([str(scripts / "agent-verify.sh"), "lint", "README.md"], repo, env)
 
     # Unified Claude coexistence upgrades refresh only Claude's owned runtime.
     codex_before = snapshot(repo / "vibe_scripts/codex")

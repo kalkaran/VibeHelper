@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Bootstrap a small Claude Code workflow into the current repository on Ubuntu WSL.
 #
-# Version: 2026-10-12-v23
+# Version: 2026-12-27-v25
 
 set -Eeuo pipefail
 INSTALLER_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 IFS=$'\n\t'
 
 SCRIPT_NAME="$(basename "$0")"
-SCRIPT_VERSION="2026-10-19-v24"
+SCRIPT_VERSION="2026-12-27-v25"
 DRY_RUN=0
 FORCE=0
 REFRESH_MANAGED=0
@@ -614,6 +614,10 @@ install_template() {
 	local dest="$ROOT/$rel"
 	local existing_version
 
+	if [[ "$REFRESH_MANAGED" == "1" && "$rel" == "skills-lock.json" && -e "$dest" ]]; then
+		log "Preserving existing project skill lock."
+		return 0
+	fi
 	if [[ "$REFRESH_MANAGED" == "1" && "$rel" == "vibe_scripts/claude/sync-skills.py" ]] &&
 		! resource_writable "$rel"; then
 		warn "Preserving custom skill checker: $rel"
@@ -881,6 +885,7 @@ BLOCK
 }
 
 install_graphify_guidance() {
+	[[ "$REFRESH_MANAGED" != "1" ]] || return 0
 	[[ "$RUN_GRAPHIFY" -eq 1 ]] || return 0
 	local target="$HOME/.claude/CLAUDE.md"
 	local block

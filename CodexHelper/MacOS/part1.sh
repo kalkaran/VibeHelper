@@ -4,7 +4,7 @@
 # DevTools MCP, optional Context7/Impeccable, and repo-local Codex workflow files. Project
 # linters are handled by part2.sh.
 #
-# Version: 2026-10-12-v44
+# Version: 2026-12-27-v46
 #
 # Safe defaults:
 # - Prompts before network installs; OmniRoute requires its own confirmation.
@@ -17,7 +17,7 @@ INSTALLER_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 IFS=$'\n\t'
 
 SCRIPT_NAME="$(basename "$0")"
-SCRIPT_VERSION="2026-10-19-v45"
+SCRIPT_VERSION="2026-12-27-v46"
 YES=0
 DRY_RUN=0
 FORCE=0
@@ -669,13 +669,39 @@ append_if_missing() {
 codex_plugin_marketplace_configured() {
 	local name="$1"
 	have codex || return 1
-	codex plugin marketplace list 2>/dev/null | awk -v name="$name" '$1 == name { found = 1 } END { exit found ? 0 : 1 }'
+	if [[ -z "${marketplace_list+x}" ]]; then
+		marketplace_list="$(codex_plugin_query marketplace list)" || marketplace_list_failed=1
+	fi
+	[[ "${marketplace_list_failed:-0}" == "0" ]] || return 2
+	awk -v name="$name" '$1 == name { found = 1 } END { exit found ? 0 : 1 }' <<<"$marketplace_list"
+}
+
+codex_plugin_query() {
+	python3 - "$@" <<'PY'
+import json, subprocess, sys
+try:
+    output = subprocess.run(["codex", "plugin", *sys.argv[1:]], text=True, capture_output=True, timeout=10, check=True).stdout
+    if sys.argv[1] == "list":
+        data = json.loads(output)
+        installed = data["installed"] if isinstance(data, dict) else data
+        for plugin in installed:
+            if plugin.get("installed", True):
+                print(plugin["pluginId"])
+    else:
+        print(output)
+except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
+    sys.exit(2)
+PY
 }
 
 codex_plugin_installed() {
 	local plugin_id="$1"
 	have codex || return 1
-	codex plugin list --json 2>/dev/null | grep -Fq "\"pluginId\": \"$plugin_id\""
+	if [[ -z "${plugin_list+x}" ]]; then
+		plugin_list="$(codex_plugin_query list --json)" || plugin_list_failed=1
+	fi
+	[[ "${plugin_list_failed:-0}" == "0" ]] || return 2
+	grep -Fxq "$plugin_id" <<<"$plugin_list"
 }
 
 patch_codex_ponytail_hooks() {
@@ -751,19 +777,28 @@ PY
 }
 
 print_ponytail_status() {
+	if [[ "$REFRESH_MANAGED" == "1" ]]; then
+		log "Skipping plugin lookup during managed refresh."
+		return 0
+	fi
 	if ! have codex; then
 		printf '  %-20s %s\n' "ponytail" "codex not found"
 		return 0
 	fi
 
 	local plugin_status marketplace_status
+	log "Checking Ponytail plugin and marketplace status"
 	if codex_plugin_installed "ponytail@ponytail"; then
 		plugin_status="installed"
+	elif [[ "$?" == 2 ]]; then
+		plugin_status="unknown (lookup failed or timed out)"
 	else
 		plugin_status="not installed"
 	fi
 	if codex_plugin_marketplace_configured "ponytail"; then
 		marketplace_status="marketplace configured"
+	elif [[ "$?" == 2 ]]; then
+		marketplace_status="marketplace unknown"
 	else
 		marketplace_status="marketplace not configured"
 	fi
@@ -1662,17 +1697,22 @@ setup_adhd() {
 		record_install_skipped "i-have-adhd install skipped by user"
 		return 0
 	fi
-	if ! codex_plugin_marketplace_configured "i-have-adhd"; then
+	if codex_plugin_marketplace_configured "i-have-adhd"; then
+		if [[ "$FORCE" == "1" ]] && ! run codex codex plugin marketplace upgrade i-have-adhd; then
+			record_install_failed "i-have-adhd marketplace refresh failed"
+			return 0
+		fi
+	elif [[ "$?" == 2 ]]; then
+		record_install_skipped "i-have-adhd marketplace lookup failed or timed out"
+		return 0
+	else
 		if ! run codex codex plugin marketplace add ayghri/i-have-adhd --ref main; then
 			record_install_failed "i-have-adhd marketplace add failed"
 			return 0
 		fi
-	elif [[ "$FORCE" == "1" ]]; then
-		if ! run codex codex plugin marketplace upgrade i-have-adhd; then
-			record_install_failed "i-have-adhd marketplace refresh failed"
-			return 0
-		fi
+		unset marketplace_list
 	fi
+	unset plugin_list plugin_list_failed
 	if ! run codex codex plugin add i-have-adhd@i-have-adhd; then
 		record_install_failed "i-have-adhd plugin install failed"
 	elif [[ "$DRY_RUN" == "1" ]]; then
@@ -1702,6 +1742,9 @@ install_graphify_skill() {
 install_global_tools() {
 	if [[ "$SKIP_GLOBAL" == "1" ]]; then
 		log "Skipping global tool installs (--repo-only/--skip-global)."
+		if [[ "$REFRESH_MANAGED" == "1" ]]; then
+			return 0
+		fi
 		setup_humanizer
 		setup_unlazy
 		setup_impeccable
@@ -1727,7 +1770,9 @@ install_global_tools() {
 			ponytail_marketplace_configured=1
 		fi
 
-		if [[ "$ponytail_installed" == "1" ]]; then
+		if [[ "${plugin_list_failed:-0}" == 1 ]]; then
+			record_install_skipped "Ponytail lookup failed or timed out"
+		elif [[ "$ponytail_installed" == "1" ]]; then
 			if [[ "$FORCE" == "1" ]]; then
 				if run codex codex plugin marketplace upgrade ponytail; then
 					patch_codex_ponytail_hooks
@@ -1754,11 +1799,14 @@ install_global_tools() {
 			fi
 			patch_codex_ponytail_hooks
 			record_install_skipped "Ponytail plugin install still requires /plugins and hook trust review"
+		elif [[ "${marketplace_list_failed:-0}" == 1 ]]; then
+			record_install_skipped "Ponytail marketplace lookup failed or timed out"
 		elif confirm "Add Ponytail marketplace to Codex? This does not auto-trust hooks."; then
 			if [[ "$DRY_RUN" == "1" ]]; then
 				run codex codex plugin marketplace add DietrichGebert/ponytail
 				record_install_skipped "Ponytail Codex marketplace add would run (dry-run)"
 			elif run codex codex plugin marketplace add DietrichGebert/ponytail; then
+				unset marketplace_list
 				patch_codex_ponytail_hooks
 				record_install_ok "Ponytail Codex marketplace added"
 				record_install_skipped "Ponytail plugin install still requires /plugins and hook trust review"
@@ -3164,7 +3212,7 @@ create_skills_lock() {
 	local src
 	for src in "$HELPER_ROOT/templates/skills-lock.json" "$HELPER_ROOT/../templates/skills-lock.json"; do
 		if [[ -f "$src" ]]; then
-			if [[ -f skills-lock.json && "$FORCE" != "1" ]]; then
+			if [[ -f skills-lock.json && ("$REFRESH_MANAGED" == "1" || "$FORCE" != "1") ]]; then
 				log "skills-lock.json already exists; leaving it unchanged."
 				return 0
 			fi
@@ -4494,6 +4542,10 @@ codex_hook_config_implemented() {
 }
 
 apply_codex_hook_config() {
+	if [[ "$REFRESH_MANAGED" == "1" ]]; then
+		log "Leaving global Codex hooks and config unchanged during managed refresh."
+		return 0
+	fi
 	if [[ "$CREATE_CODEX_HOOKS" != "1" ]]; then
 		log "Skipping Codex config application because hook templates are disabled."
 		return 0
@@ -4836,12 +4888,16 @@ print_next_steps() {
 6. Finish optional Ponytail setup
 EOF_NEXT
 
-	if ! have codex; then
+	if [[ "$REFRESH_MANAGED" == "1" ]]; then
+		printf '   Plugin setup skipped during managed refresh.\n\n'
+	elif ! have codex; then
 		cat <<'EOF_PONYTAIL_MISSING_CODEX'
    codex CLI was not found, so this script could not check or configure Ponytail.
    Install Codex first, then rerun this bootstrap or add Ponytail manually.
 
 EOF_PONYTAIL_MISSING_CODEX
+	elif [[ "${plugin_list_failed:-0}" == 1 || "${marketplace_list_failed:-0}" == 1 ]]; then
+		printf '   Plugin lookup failed or timed out. Check /plugins in Codex.\n\n'
 	elif codex_plugin_installed "ponytail@ponytail"; then
 		cat <<'EOF_PONYTAIL_INSTALLED'
    Ponytail is already installed in Codex.

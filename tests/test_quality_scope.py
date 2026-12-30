@@ -436,7 +436,9 @@ def test_quality_refresh_is_owned_scoped_and_safe_to_repeat(project):
     scripts = project / "vibe_scripts/codex"
     scripts.mkdir(parents=True)
     (scripts / "Makefile").write_text(
-        "lint-ai:\n\t@old-lint\n\nverify-ai:\n\t@$(MAKE) -f vibe_scripts/codex/Makefile lint-ai\n\ncustom:\n\t@echo keep\n"
+        "lint-ai:\n\t@old-lint\n\nverify-ai:\n"
+        "\t@$(MAKE) -f vibe_scripts/codex/Makefile edited-ai\n"
+        "\t@$(MAKE) -f vibe_scripts/codex/Makefile lint-ai\n\ncustom:\n\t@echo keep\n"
     )
     (scripts / "custom.txt").write_text("keep")
     receipt = project / ".cache/vibehelper-install/codex.json"
@@ -448,11 +450,20 @@ def test_quality_refresh_is_owned_scoped_and_safe_to_repeat(project):
     )
     manager.install_usage_tracker(project, provider, quality=True)
     first = receipt.read_bytes()
+    assert (scripts / "test-verification.py").read_bytes() == (
+        SOURCE / "test-verification.py"
+    ).read_bytes()
     manager.install_usage_tracker(project, provider, quality=True)
     assert receipt.read_bytes() == first
+    (backup,) = receipt.parent.glob("quality-backup-codex-*")
+    assert "old-lint" in (backup / "files/vibe_scripts/codex/Makefile").read_text()
+    assert "vibe_scripts/codex/test-verification.py" in json.loads(
+        (backup / "created.json").read_text()
+    )
     text = (scripts / "Makefile").read_text()
     assert "--mode lint --all" in text and "custom:\n\t@echo keep" in text
-    assert "Makefile lint-all-ai" in text
+    assert text.count("Makefile lint-all-ai") == 1
+    assert (scripts / "fallow.py").read_bytes() == (SOURCE / "fallow.py").read_bytes()
     assert (scripts / "custom.txt").read_text() == "keep"
     (scripts / "agent-check-edited.py").write_text("custom local changes")
     with pytest.raises(ValueError, match="Preserving modified"):

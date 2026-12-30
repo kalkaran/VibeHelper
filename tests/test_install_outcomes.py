@@ -477,6 +477,15 @@ command = "printf custom"
     fakebin = tmp_path / "bin"
     calls = tmp_path / "calls"
     calls.touch()
+    hook = write(
+        home / ".codex/hooks/ai_git_blocker.py", "# CodexHelper-Version: old\n"
+    )
+    original_hook = hook.read_bytes()
+    guidance = write(home / ".claude/CLAUDE.md", "Personal instructions\n")
+    lock = write(
+        repo / "skills-lock.json", '{"skills": {"unlazy": {"source": "custom"}}}\n'
+    )
+    original_lock = lock.read_bytes()
     for name in [
         "brew",
         "uv",
@@ -575,7 +584,12 @@ command = "printf custom"
     assert result.returncode == 0, result.stdout + result.stderr
     assert custom.read_text() == "user content\n"
     assert instruction_path.read_text().count(priority) == 1
+    assert hook.read_bytes() == original_hook
+    assert guidance.read_text() == "Personal instructions\n"
+    assert lock.read_bytes() == original_lock
     if provider == "CodexHelper":
+        assert "npx " not in calls.read_text()
+        assert "codex plugin " not in calls.read_text()
         config = tomllib.loads((repo / ".codex/config.toml").read_text())
         original = tomllib.loads(custom_codex)
         assert config["model"] == original["model"]

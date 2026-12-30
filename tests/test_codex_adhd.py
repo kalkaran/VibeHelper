@@ -10,6 +10,59 @@ from test_codex_config import ROOT, function, write
 
 
 @pytest.mark.parametrize("platform", ["MacOS", "WSL"])
+def test_codex_plugin_inventory(tmp_path, platform):
+    script = (ROOT / "CodexHelper" / platform / "part1.sh").read_text()
+    harness = "\n".join(
+        function(script, name)
+        for name in (
+            "codex_plugin_query",
+            "codex_plugin_installed",
+            "codex_plugin_marketplace_configured",
+        )
+    )
+    fake = tmp_path / "codex"
+    write(
+        fake,
+        """#!/bin/sh
+echo "$*" >> calls
+if [ "$2" = marketplace ]; then echo ponytail; else cat plugins; fi
+""",
+    )
+    fake.chmod(0o755)
+    write(
+        tmp_path / "plugins",
+        json.dumps(
+            {
+                "installed": [{"pluginId": "active@demo", "installed": True}],
+                "available": [{"pluginId": "other@demo"}],
+            }
+        ),
+    )
+    harness += """
+have() { return 0; }
+codex_plugin_installed active@demo
+if codex_plugin_installed other@demo; then exit 1; fi
+codex_plugin_marketplace_configured ponytail
+codex_plugin_marketplace_configured ponytail
+unset plugin_list
+echo broken > plugins
+codex_plugin_installed active@demo || [[ $? == 2 ]]
+[[ ${plugin_list_failed:-0} == 1 ]]
+"""
+    subprocess.run(
+        ["bash", "-euc", harness],
+        cwd=tmp_path,
+        check=True,
+        env=os.environ | {"PATH": f"{tmp_path}:{os.environ['PATH']}"},
+    )
+    assert (tmp_path / "calls").read_text().splitlines() == [
+        "plugin list --json",
+        "plugin marketplace list",
+        "plugin list --json",
+    ]
+
+
+@pytest.mark.parametrize("platform", ["MacOS", "WSL"])
 def test_adhd_setup(tmp_path, platform):
     script = (ROOT / "CodexHelper" / platform / "part1.sh").read_text()
     harness = "\n".join(
@@ -39,6 +92,7 @@ codex() {
     [[ "$*" != "$FAIL_COMMAND" ]]
 }
 FAILED=0
+codex_plugin_query() { codex plugin "$@"; }
 setup_adhd
 exit "$FAILED"
 """

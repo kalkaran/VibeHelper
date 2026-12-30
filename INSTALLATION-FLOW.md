@@ -73,7 +73,10 @@ available on older supported Python runtimes.
 
 From the VibeHelper source checkout, refresh only quality assets in an existing
 installation with `python3 templates/vibe_scripts/managed-install.py quality-refresh --provider codex --root /absolute/project`.
-Add `--dry-run` to preview. Modified files are preserved. A reviewed previous
+Add `--dry-run` to preview. The refresh includes the test verification and
+Fallow scripts. It backs up the old files and receipt with recovery instructions
+under `.cache/vibehelper-install/` and skips writes when already current.
+Modified files are preserved. A reviewed previous
 source directory can establish exact runtime or generated-hook provenance when
 a receipt is stale; a separately reviewed Makefile hash permits only the scoped
 target migration. Neither option authorizes unrelated installer work or autofix.

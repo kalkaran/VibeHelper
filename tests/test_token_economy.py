@@ -122,7 +122,14 @@ def test_repeated_hook_checks_execute_and_keep_complete_result(
     assert len(text.encode()) <= 2048 and len(text.splitlines()) <= 12
     assert len(first["hookSpecificOutput"]["additionalContext"].encode()) <= 2048
     assert "demo.py:0 F821" in text
-    assert "summary log (read first):" in text.lower()
+    link = next(
+        line for line in text.splitlines() if "summary log (if needed): " in line
+    )
+    summary = tmp_path / link.split(": ", 1)[1]
+    content = summary.read_text()
+    assert "demo.py:0 F821" in content
+    result_path = tmp_path / content.split("Full result: ", 1)[1].splitlines()[0]
+    assert len(json.loads(result_path.read_text())["summary"]) == 25
     stopped = HOOK.handle(tmp_path, provider, "Stop", payload)
     assert stopped["decision"] == "block"
     assert len(calls) == 3, "Reporting deduplication must not skip checks"

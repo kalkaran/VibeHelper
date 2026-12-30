@@ -3,6 +3,7 @@
   "skills": {
     "humanizer": {
       "source": "blader/humanizer",
+      "reviewedVersion": "5.0.2",
       "sourceType": "github",
       "skillPath": "SKILL.md",
       "updatePolicy": "manual"
@@ -15,13 +16,20 @@
     },
     "impeccable": {
       "source": "impeccable",
+      "reviewedVersion": "4.13.21",
       "sourceType": "npm-cli",
       "skillPath": "SKILL.md",
       "updatePolicy": "manual"
     }
   },
   "plugins": {
+    "i-have-adhd": {
+      "source": "ayghri/i-have-adhd",
+      "reviewedVersion": "0.5.0",
+      "updatePolicy": "manual"
+    },
     "ponytail": {
+      "reviewedVersion": "5.4.0",
       "source": "DietrichGebert/ponytail",
       "sourceType": "plugin-marketplace",
       "updatePolicy": "manual"

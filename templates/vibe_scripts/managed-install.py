@@ -895,6 +895,8 @@ def quality_assets(root, provider):
             "agent-verify.sh",
             "ai-quality-wrapper.py",
             "quality-hook.py",
+            "test-verification.py",
+            "fallow.py",
         )
     }
     helper = "CodexHelper" if provider == "codex" else "ClaudeHelper"
@@ -934,10 +936,12 @@ def quality_assets(root, provider):
         )
 
     def verify(match):
+        lint = f"\t@$(MAKE) -f vibe_scripts/{provider}/Makefile lint-all-ai\n"
         return (
             match[0]
             .replace(" edited-ai", " lint-all-ai")
             .replace(" lint-ai", " lint-all-ai")
+            .replace(lint + lint, lint)
         )
 
     text = re.sub(r"(?m)^verify-ai:[^\n]*\n(?:\t[^\n]*\n|\n)*", verify, text)
@@ -952,6 +956,7 @@ def install_usage_tracker(
     *,
     quality=False,
     memory_hook=False,
+    fallow=False,
     reporting=False,
     release=False,
     previous_source=None,
@@ -963,6 +968,8 @@ def install_usage_tracker(
         if release
         else "Reporting"
         if reporting
+        else "Fallow"
+        if fallow
         else "Memory hook"
         if memory_hook
         else "Quality"
@@ -985,6 +992,7 @@ def install_usage_tracker(
             raise TypeError("Invalid installation receipt")
         assets = {}
         guidance_originals = {}
+        single_asset = "fallow.py" if fallow else "project-memory.py"
         content_by_name = (
             {name: path.read_bytes() for name, path in release_assets(provider).items()}
             if release
@@ -1003,11 +1011,11 @@ def install_usage_tracker(
             }
             if reporting
             else {
-                f"vibe_scripts/{provider}/project-memory.py": Path(__file__)
-                .with_name("project-memory.py")
+                f"vibe_scripts/{provider}/{single_asset}": Path(__file__)
+                .with_name(single_asset)
                 .read_bytes()
             }
-            if memory_hook
+            if memory_hook or fallow
             else quality_assets(root, provider)
             if quality
             else {
@@ -1085,6 +1093,10 @@ def install_usage_tracker(
                 content_by_name[guidance_name] = content.encode()
         for name, content in content_by_name.items():
             destination = safe(root, name)
+            if fallow and (not destination or not destination.is_file()):
+                raise ValueError(
+                    f"Fallow refresh requires an existing managed file: {name}"
+                )
             previous = (
                 previous_source / Path(name).name
                 if previous_source
@@ -1097,6 +1109,7 @@ def install_usage_tracker(
                         "ai-quality-wrapper.py",
                         "quality-hook.py",
                         "test-verification.py",
+                        "fallow.py",
                         "project-memory.py",
                     )
                 }
@@ -1173,7 +1186,13 @@ def install_usage_tracker(
             for path, _ in assets.values()
         }
         old_receipt = receipt.read_bytes()
-        if reporting or release:
+        if (quality or fallow) and all(
+            previous[path] == content and owned.get(name) == digest(path)
+            for name, (path, content) in assets.items()
+        ):
+            print(f"{label} already current: {provider}, {root}")
+            return
+        if reporting or release or quality or fallow:
             backup = (
                 receipt.parent / f"{label.lower()}-backup-{provider}-{time.time_ns()}"
             )
@@ -1233,6 +1252,7 @@ def main():
             "resource-writable",
             "usage-tracker",
             "quality-refresh",
+            "fallow-refresh",
             "reporting-refresh",
             "release-refresh",
             "memory-hook-refresh",
@@ -1305,6 +1325,7 @@ def main():
     if args.operation in {
         "usage-tracker",
         "quality-refresh",
+        "fallow-refresh",
         "memory-hook-refresh",
         "reporting-refresh",
         "release-refresh",
@@ -1314,6 +1335,7 @@ def main():
             args.provider,
             args.dry_run,
             quality=args.operation == "quality-refresh",
+            fallow=args.operation == "fallow-refresh",
             memory_hook=args.operation == "memory-hook-refresh",
             reporting=args.operation == "reporting-refresh",
             release=args.operation == "release-refresh",

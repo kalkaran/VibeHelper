@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# CodexHelper-Version: 2026-09-07-v20
+# CodexHelper-Version: 2026-12-27-v21
 """Check or refresh managed AI skills and plugins."""
 
 from __future__ import annotations
@@ -7,11 +7,13 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +33,7 @@ DEFAULT_LOCK: dict[str, Any] = {
     "skills": {
         "humanizer": {
             "source": "blader/humanizer",
+            "reviewedVersion": "5.0.2",
             "sourceType": "github",
             "skillPath": "SKILL.md",
             "updatePolicy": "manual",
@@ -76,7 +79,10 @@ DEFAULT_LOCK: dict[str, Any] = {
             "updatePolicy": "on-helper-upgrade",
             "providers": {
                 "codex": {
-                    "installedPaths": ["~/.agents/skills/graphify"],
+                    "installedPaths": [
+                        "~/.agents/skills/graphify",
+                        "~/.codex/skills/graphify",
+                    ],
                     "installCommand": ["graphify", "install", "--platform", "codex"],
                 },
                 "claude-code": {
@@ -87,6 +93,7 @@ DEFAULT_LOCK: dict[str, Any] = {
         },
         "impeccable": {
             "source": "impeccable",
+            "reviewedVersion": "4.13.21",
             "sourceType": "npm-cli",
             "skillPath": "SKILL.md",
             "updatePolicy": "manual",
@@ -139,7 +146,17 @@ DEFAULT_LOCK: dict[str, Any] = {
         },
     },
     "plugins": {
+        "i-have-adhd": {
+            "reviewedVersion": "0.5.0",
+            "providers": {
+                "codex": {
+                    "pluginId": "i-have-adhd@i-have-adhd",
+                    "checkCommand": ["codex", "plugin", "list", "--json"],
+                }
+            },
+        },
         "ponytail": {
+            "reviewedVersion": "5.4.0",
             "source": "DietrichGebert/ponytail",
             "sourceType": "plugin-marketplace",
             "updatePolicy": "manual",
@@ -172,7 +189,7 @@ DEFAULT_LOCK: dict[str, Any] = {
                 },
                 "claude-code": {
                     "pluginId": "ponytail@ponytail",
-                    "checkCommand": ["claude", "plugin", "list"],
+                    "checkCommand": ["claude", "plugin", "list", "--json"],
                     "installCommand": [
                         "claude",
                         "plugin",
@@ -189,7 +206,7 @@ DEFAULT_LOCK: dict[str, Any] = {
                     "manualNote": "Run claude plugin install ponytail@ponytail if needed, then review hooks in /hooks.",
                 },
             },
-        }
+        },
     },
 }
 
@@ -251,24 +268,25 @@ def hash_path(path: Path) -> str | None:
     return digest.hexdigest()
 
 
-def first_existing(paths: list[str]) -> Path | None:
-    for raw in paths:
-        path = resolve_path(raw)
-        if path.exists():
-            return path
-    return None
+def skill_version(path: Path) -> str:
+    if path.is_file() and path.name == "SKILL.md":
+        header = path.read_text(encoding="utf-8").split("\n---", 1)[0]
+        match = re.search(r"""(?m)^\s*version:\s*["']?([\w.+-]+)""", header)
+        if match:
+            return match[1]
+    return ""
 
 
-def run_capture(command: list[str]) -> subprocess.CompletedProcess[str] | None:
+@lru_cache(maxsize=8)
+def run_capture(command: tuple[str, ...]) -> subprocess.CompletedProcess[str] | None:
     if not command or shutil.which(command[0]) is None:
         return None
-    return subprocess.run(
-        command,
-        cwd=ROOT,
-        text=True,
-        capture_output=True,
-        check=False,
-    )
+    try:
+        return subprocess.run(
+            command, cwd=ROOT, text=True, capture_output=True, check=False, timeout=10
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
 
 
 def run_action(command: list[str], dry_run: bool) -> int:
@@ -287,7 +305,9 @@ def inspect_skill(name: str, data: dict[str, Any], provider: str) -> Finding | N
     if not provider_data:
         return None
     policy = data.get("updatePolicy", "manual")
-    path = first_existing(provider_data.get("installedPaths", []))
+    paths = [resolve_path(raw) for raw in provider_data.get("installedPaths", [])]
+    paths = list(dict.fromkeys(p.resolve() for p in paths if p.exists()))
+    path = paths[0] if paths else None
     install_action = provider_data.get("installCommand")
     update_action = provider_data.get("updateCommand") or install_action
     if path is None:
@@ -303,6 +323,10 @@ def inspect_skill(name: str, data: dict[str, Any], provider: str) -> Finding | N
     skill_path = data.get("skillPath")
     hash_target = path / skill_path if skill_path and path.is_dir() else path
     current_hash = hash_path(hash_target)
+    if current_hash is None:
+        return Finding(
+            "skill", name, provider, "missing", str(hash_target), install_action, policy
+        )
     expected = provider_data.get("computedHash") or data.get("computedHash")
     if expected and current_hash and expected != current_hash:
         return Finding(
@@ -314,9 +338,16 @@ def inspect_skill(name: str, data: dict[str, Any], provider: str) -> Finding | N
             update_action,
             policy,
         )
-    return Finding(
-        "skill", name, provider, "ok", f"{path} installed", update_action, policy
-    )
+    version = skill_version(hash_target)
+    detail = f"{path} {version or 'hash ' + current_hash[:12]}"
+    if len(paths) > 1:
+        detail += " | other copies: " + ", ".join(map(str, paths[1:]))
+        return Finding("skill", name, provider, "duplicate", detail)
+    reviewed = data.get("reviewedVersion")
+    if reviewed and version and reviewed != version:
+        detail += f" (reviewed {reviewed})"
+        return Finding("skill", name, provider, "review", detail, update_action, policy)
+    return Finding("skill", name, provider, "ok", detail, update_action, policy)
 
 
 def inspect_plugin(name: str, data: dict[str, Any], provider: str) -> Finding | None:
@@ -327,31 +358,50 @@ def inspect_plugin(name: str, data: dict[str, Any], provider: str) -> Finding | 
     install_action = provider_data.get("installCommand")
     update_action = provider_data.get("updateCommand") or install_action
     check = provider_data.get("checkCommand")
-    result = run_capture(check) if check else None
-    if result is None:
+    result = run_capture(tuple(check)) if check else None
+    if result is None or result.returncode:
         return Finding(
             "plugin",
             name,
             provider,
             "unknown",
-            f"{provider} CLI unavailable",
+            f"{provider} CLI failed, timed out or unavailable",
             install_action,
             policy,
         )
-    output = (result.stdout or "") + (result.stderr or "")
     plugin_id = provider_data.get("pluginId", name)
-    if result.returncode == 0 and plugin_id in output:
+    try:
+        listing = json.loads(result.stdout)
+    except ValueError:
+        listing = None
+    entries = listing.get("installed") if isinstance(listing, dict) else listing
+    if not isinstance(entries, list) or not all(
+        isinstance(item, dict) for item in entries
+    ):
         return Finding(
-            "plugin",
-            name,
-            provider,
-            "ok",
-            "plugin appears installed",
-            update_action,
-            policy,
+            "plugin", name, provider, "unknown", "Unrecognized plugin inventory"
         )
+    for item in entries:
+        if (
+            item.get("pluginId", item.get("id")) != plugin_id
+            or item.get("installed") is False
+        ):
+            continue
+        enabled = item.get("enabled")
+        status = (
+            "ok" if enabled is True else "disabled" if enabled is False else "unknown"
+        )
+        detail = f"{plugin_id} {item.get('version') or 'version unknown'}"
+        reviewed = data.get("reviewedVersion")
+        if reviewed and item.get("version") != reviewed:
+            detail += f" (reviewed {reviewed})"
+            if status == "ok":
+                status = "review"
+        return Finding("plugin", name, provider, status, detail, update_action, policy)
     marketplace_check = provider_data.get("marketplaceCheckCommand")
-    marketplace = run_capture(marketplace_check) if marketplace_check else None
+    marketplace = run_capture(tuple(marketplace_check)) if marketplace_check else None
+    if marketplace_check and (marketplace is None or marketplace.returncode):
+        return Finding("plugin", name, provider, "unknown", "Marketplace lookup failed")
     if (
         marketplace
         and marketplace.returncode == 0
@@ -376,24 +426,41 @@ def selected_providers(provider: str) -> set[str]:
 def collect_findings(
     lock: dict[str, Any], provider: str, include_plugins: bool
 ) -> list[Finding]:
+    run_capture.cache_clear()
     providers = selected_providers(provider)
+    if provider == "all":
+        providers = {
+            p
+            for p in providers
+            if (ROOT / "vibe_scripts" / p.removesuffix("-code")).is_dir()
+        }
     findings: list[Finding] = []
     for current in sorted(providers):
         helper = "codex" if current == "codex" else "claude"
         if not (ROOT / "vibe_scripts" / helper).is_dir():
             continue
         directory = ".agents" if current == "codex" else ".claude"
-        skill = ROOT / directory / "skills/concise-logs/SKILL.md"
-        present = skill.is_file() and "name: concise-logs" in skill.read_text()
-        findings.append(
-            Finding(
-                "skill",
-                "concise-logs",
-                current,
-                "ok" if present else "missing",
-                "Bundled skill; refresh through the managed installer.",
+        for name in (
+            "concise-logs",
+            "release-consistency",
+            "deployment-tracker",
+            "unlazy",
+        ):
+            skill = ROOT / directory / "skills" / name / "SKILL.md"
+            if name == "unlazy" and not skill.is_file():
+                skill = Path.home() / f".{helper}/skills/unlazy/SKILL.md"
+            present = (
+                skill.is_file() and f"name: {name}" in skill.read_text().splitlines()
             )
-        )
+            fingerprint = hash_path(skill) if present else None
+            detail = (
+                f"{skill} hash {fingerprint[:12]}"
+                if fingerprint
+                else f"Check {name} installation"
+            )
+            findings.append(
+                Finding("skill", name, current, "ok" if present else "missing", detail)
+            )
     for name, data in sorted(lock.get("skills", {}).items()):
         for current in sorted(providers):
             finding = inspect_skill(name, data, current)
@@ -419,7 +486,7 @@ def should_update(finding: Finding, force: bool, allow_manual: bool) -> bool:
     if finding.action is None:
         return False
     if force:
-        return finding.status in {"missing", "drift", "ok", "manual"}
+        return finding.status in {"missing", "drift", "ok", "manual", "review"}
     if finding.status not in {"missing", "drift"}:
         return False
     if finding.policy in {"on-helper-upgrade", "latest"}:
@@ -490,9 +557,7 @@ def main() -> int:
     elif args.write_checked:
         write_checked_timestamp(lock)
 
-    actionable = [
-        f for f in findings if f.status in {"missing", "drift", "manual", "unknown"}
-    ]
+    actionable = [f for f in findings if f.status != "ok"]
     if actionable:
         print()
         print(

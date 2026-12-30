@@ -12,7 +12,8 @@ import subprocess
 import time
 from pathlib import Path
 
-VERSION = "3.33.1"
+VERSION = "4.1.0"
+PREVIOUS_VERSION = "3.33.1"
 SOURCE_EXTENSIONS = {".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"}
 
 
@@ -25,20 +26,24 @@ def sibling(name):
     return module
 
 
-def cache(root):
-    path = root / ".cache/vibehelper-tools/fallow" / VERSION
+def cache(root, version=VERSION):
+    path = root / ".cache/vibehelper-tools/fallow" / version
     if not path.resolve().is_relative_to(root):
         raise ValueError("Fallow tool cache leaves the repository")
     return path
 
 
-def binary(root):
+def binary(root, *, allow_previous=True):
     for path in (
         root / "node_modules/.bin/fallow",
         cache(root) / "node_modules/.bin/fallow",
     ):
         if path.is_file() and os.access(path, os.X_OK):
             return str(path)
+    if allow_previous:
+        previous = cache(root, PREVIOUS_VERSION) / "node_modules/.bin/fallow"
+        if previous.is_file() and os.access(previous, os.X_OK):
+            return str(previous)
     return None
 
 
@@ -91,7 +96,7 @@ def install(root, allow_install, dry_run, provider=None):
         return 0
     if provider:
         prepare_runtime(root, provider, dry_run)
-    if binary(root):
+    if binary(root, allow_previous=not allow_install):
         print(
             "[fallow] available: preserving existing local installation; analysis has not run."
         )
@@ -113,7 +118,7 @@ def install(root, allow_install, dry_run, provider=None):
     ).stdout
     if not re.match(r"v?(\d+)", version) or int(re.match(r"v?(\d+)", version)[1]) < 22:
         raise ValueError(
-            "Fallow 3.33.1 requires Node >=22; existing Node installation preserved"
+            f"Fallow {VERSION} requires Node >=22; existing Node installation preserved"
         )
     result = subprocess.run(
         [
@@ -129,7 +134,7 @@ def install(root, allow_install, dry_run, provider=None):
         cwd=root,
         check=False,
     )
-    if result.returncode or not binary(root):
+    if result.returncode or not binary(root, allow_previous=False):
         raise ValueError(
             f"Fallow installation failed (npm exit {result.returncode}); rerun after repairing the diagnostic"
         )
@@ -198,7 +203,10 @@ def scoped_findings(document, root, scope):
                 scope is None
                 or any(matches(p, scope) for p in finding_paths(item, root))
             ):
-                yield category, item
+                if category == "findings" and item.get("rule") == "code-duplication":
+                    yield "clone_groups", item
+                else:
+                    yield category, item
 
 
 def brief(item):
@@ -221,8 +229,18 @@ def report_count(document, analysis):
         not isinstance(item, dict) for item in diagnostics
     ):
         return None
+    if (
+        "findings" in document
+        or "total_findings" in document
+        or document.get("kind") == "duplication"
+    ):
+        findings = document.get("findings")
+        if not isinstance(findings, list) or any(
+            not isinstance(item, dict) for item in findings
+        ):
+            return None
     if analysis == "dead-code":
-        count = document.get("total_issues")
+        count = document.get("total_findings", document.get("total_issues"))
     else:
         stats = document.get("stats", {})
         groups = document.get("clone_groups", [])
@@ -261,7 +279,9 @@ def report(root, paths, all_files):
         "[fallow] Full project analysis; displayed scope: "
         + (", ".join(scope) if scope is not None else "all files")
     )
-    for analysis in ("dead-code", "dupes"):
+    duplicate_command = "dupes"
+    for mode in ("dead-code", "duplication"):
+        analysis = mode if mode == "dead-code" else duplicate_command
         result = quality.run_quality(
             [executable, analysis, "--format", "json", "--quiet"],
             label="fallow-" + analysis,
@@ -276,6 +296,12 @@ def report(root, paths, all_files):
             None,
         )
         count = report_count(document, analysis)
+        if (
+            mode == "dead-code"
+            and document
+            and str(document.get("version")).startswith("4.")
+        ):
+            duplicate_command = "duplication"
         if (
             result.get("execution_error") is not None
             or ("execution_error" not in result and result["status"] == "tool_failure")
