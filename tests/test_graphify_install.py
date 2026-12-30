@@ -19,12 +19,19 @@ SPEC.loader.exec_module(INSTALL)
 @pytest.fixture
 def runtime(tmp_path, monkeypatch):
     monkeypatch.setattr(INSTALL.Path, "home", lambda: tmp_path)
-    binary = tmp_path / "graphify"
+    binary = tmp_path / "graphifyy/bin/graphify"
+    binary.parent.mkdir(parents=True)
     binary.write_text("#!/other/python3\n")
     state = {"owner": "uv", "binary": str(binary), "calls": [], "probes": []}
 
     def probe(*command):
         state["probes"].append(command)
+        manager_root = {
+            "uv": ("uv", "tool", "dir"),
+            "pipx": ("pipx", "environment", "--value", "PIPX_LOCAL_VENVS"),
+        }.get(state["owner"])
+        if command == manager_root:
+            return subprocess.CompletedProcess(command, 0, str(tmp_path), "")
         if command[:2] == ("/other/python3", "-c"):
             return subprocess.CompletedProcess(
                 command, 0, str(state.get("user_site", False)), ""
@@ -144,6 +151,46 @@ def test_pip_preserves_install_scope(runtime, user_site):
     runtime.update(owner="pip", user_site=user_site)
     assert INSTALL.install("claude", refresh=True) == 0
     assert ("--user" in runtime["calls"][0]) == user_site
+
+
+@pytest.mark.parametrize("selected", ["uv", "pipx", "pip", "unknown"])
+def test_refresh_with_competing_installations(runtime, tmp_path, monkeypatch, selected):
+    roots = {manager: tmp_path / manager for manager in ("uv", "pipx")}
+    commands = {
+        ("uv", "tool", "dir"): roots["uv"],
+        ("pipx", "environment", "--value", "PIPX_LOCAL_VENVS"): roots["pipx"],
+    }
+    for root in roots.values():
+        entry = root / "graphifyy/bin/graphify"
+        entry.parent.mkdir(parents=True)
+        entry.write_text("#!/managed/python\n")
+    target = Path(runtime["binary"])
+    if selected in roots:
+        target = roots[selected] / "graphifyy/bin/graphify"
+    link = tmp_path / "graphify"
+    link.symlink_to(target)
+    runtime.update(owner=selected, binary=str(link))
+    original_probe = INSTALL.probe
+
+    def probe(*command):
+        if command in commands:
+            return subprocess.CompletedProcess(command, 0, str(commands[command]), "")
+        if command in (("uv", "tool", "list"), ("pipx", "list", "--short")):
+            return subprocess.CompletedProcess(command, 0, "graphifyy 1.0\n", "")
+        return original_probe(*command)
+
+    monkeypatch.setattr(INSTALL, "probe", probe)
+    assert INSTALL.install("codex", refresh=True) == 0
+    expected = {
+        "uv": [["uv", "tool", "upgrade", "graphifyy"]],
+        "pipx": [["pipx", "upgrade", "graphifyy"]],
+        "pip": [["/other/python3", "-m", "pip", "install", "--upgrade", "graphifyy"]],
+        "unknown": [],
+    }
+    assert runtime["calls"] == [
+        *expected[selected],
+        [str(link), "install", "--platform", "codex"],
+    ]
 
 
 def test_failed_fresh_install_does_not_register(runtime):

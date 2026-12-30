@@ -33,17 +33,23 @@ def find_graphify():
 
 
 def upgrade_command(binary):
+    executable = Path(shutil.which(binary) or binary).resolve()
     for command, upgrade in (
-        (("uv", "tool", "list"), ["uv", "tool", "upgrade", "graphifyy"]),
-        (("pipx", "list", "--short"), ["pipx", "upgrade", "graphifyy"]),
+        (("uv", "tool", "dir"), ["uv", "tool", "upgrade", "graphifyy"]),
+        (
+            ("pipx", "environment", "--value", "PIPX_LOCAL_VENVS"),
+            ["pipx", "upgrade", "graphifyy"],
+        ),
     ):
         result = probe(*command)
-        if result.returncode == 0 and any(
-            line.split()[:1] == ["graphifyy"] for line in result.stdout.splitlines()
-        ):
+        root = Path(result.stdout.strip())
+        if result.returncode or not root.is_absolute():
+            continue
+        entry = root / "graphifyy/bin/graphify"
+        if entry.is_file() and entry.resolve() == executable:
             return upgrade
     try:
-        with Path(binary).open() as stream:
+        with executable.open() as stream:
             header = stream.readline()
         interpreter = shlex.split(header[2:]) if header.startswith("#!") else []
     except (OSError, UnicodeError, ValueError):
