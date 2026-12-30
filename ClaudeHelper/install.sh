@@ -157,6 +157,9 @@ managed_operation() {
 			flags+=("--skipped" "$component")
 		done
 	fi
+	if [[ "$operation" == "finish" && "$phase_status" == "0" ]]; then
+		flags+=(--tag-from "$PART1")
+	fi
 	[[ "$DRY_RUN" == "1" ]] && flags+=("--dry-run")
 	[[ "$operation" != "begin" || "$FORCE" != "1" ]] || flags+=("--force")
 	for asset in "$SCRIPT_DIR/../templates/vibe_scripts/managed-install.py" "$SCRIPT_DIR/templates/vibe_scripts/managed-install.py"; do

@@ -360,6 +360,15 @@ def test_standalone_quality_phase_installs_runtime(tmp_path, provider, platform)
     )
     assert result.returncode == 0, result.stdout + result.stderr
     kind = provider.removesuffix("Helper").lower()
+    tag = json.loads(
+        (repo / f".cache/vibehelper-install/{kind}-installation.json").read_text()
+    )
+    version = re.search(
+        r"^# Version: (\S+)$",
+        (ROOT / provider / platform / "part2.sh").read_text(),
+        re.MULTILINE,
+    )[1]
+    assert tag["version"] == version and tag["scope"] == "quality-only"
     for name in [
         "ai-quality-wrapper.py",
         "agent-check-edited.py",
@@ -426,27 +435,50 @@ def test_failure_does_not_skip_independent_phase(tmp_path, provider):
     base = tmp_path / provider
     base.mkdir()
     shutil.copy2(ROOT / provider / "install.sh", base / "install.sh")
-    write(tmp_path / "templates/vibe_scripts/managed-install.py", HELPER.read_text())
-    write(base / "WSL/part1.sh", "#!/bin/bash\nexit 17\n")
+    (tmp_path / "templates").symlink_to(ROOT / "templates", target_is_directory=True)
+    write(base / "WSL/part1.sh", '#!/bin/bash\nSCRIPT_VERSION="failed-run"\nexit 17\n')
     write(base / "WSL/part2.sh", "#!/bin/bash\nprintf ran > phase2-ran\n")
     fake = write(tmp_path / "bin/uname", "#!/bin/sh\nprintf Linux\n")
     fake.chmod(0o755)
+    (fake.parent / "python3").symlink_to(sys.executable)
+    home = tmp_path / "home"
+    home.mkdir()
     env = dict(
         os.environ,
-        PATH=str(fake.parent) + os.pathsep + os.environ["PATH"],
+        HOME=str(home),
+        PATH=f"{fake.parent}:/usr/bin:/bin",
         WSL_DISTRO_NAME="mock",
     )
+    repo = tmp_path / "project"
+    repo.mkdir()
+    initial = invoke(
+        "bash",
+        ROOT / provider / "install.sh",
+        "--repo",
+        repo,
+        "--refresh-managed",
+        "--no-omniroute",
+        "--yes",
+        cwd=repo,
+        env=env,
+    )
+    assert initial.returncode == 0, initial.stdout + initial.stderr
+    kind = provider.removesuffix("Helper").lower()
+    tag = repo / f".cache/vibehelper-install/{kind}-installation.json"
+    old = tag.read_bytes()
+    assert json.loads(old)["scope"] == "provider"
     result = invoke(
         "bash",
         str(base / "install.sh"),
         "--repo",
-        str(tmp_path),
+        str(repo),
         "--yes",
-        cwd=tmp_path,
+        cwd=repo,
         env=env,
     )
     assert result.returncode != 0
-    assert (tmp_path / "phase2-ran").exists()
+    assert tag.read_bytes() == old
+    assert (repo / "phase2-ran").exists()
     assert "independent quality setup will still run" in result.stderr
     assert "Setup complete." not in result.stdout
 
@@ -534,6 +566,21 @@ command = "printf custom"
         word in recorded.split() for word in ["install", "upgrade", "update", "setup"]
     )
     kind = provider.removesuffix("Helper").lower()
+    tag = json.loads(
+        (repo / f".cache/vibehelper-install/{kind}-installation.json").read_text()
+    )
+    version = re.search(
+        r'^SCRIPT_VERSION="([^"]+)"$',
+        (ROOT / provider / platform / "part1.sh").read_text(),
+        re.MULTILINE,
+    )[1]
+    assert tag == {
+        "tag": f"{repo}::{kind}@{version}",
+        "project": str(repo),
+        "provider": kind,
+        "version": version,
+        "scope": "provider",
+    }
     instruction_path = repo / ("AGENTS.md" if kind == "codex" else "CLAUDE.md")
     source = (ROOT / "CodexHelper/MacOS/part1.sh").read_text()
     priority = (
@@ -683,3 +730,28 @@ def test_policy_distinguishes_search_and_staging_preview(
     else:
         denied = result.returncode != 0
     assert denied is not allowed, result.stdout + result.stderr
+
+
+def test_installation_tags(tmp_path):
+    source = write(tmp_path / "part1.sh", 'SCRIPT_VERSION="release-1"\n')
+    quality = write(tmp_path / "part2.sh", "# Version: quality-2\n")
+    tags = set()
+    for parent in ("work", "archive"):
+        repo = tmp_path / parent / "shared-name"
+        directory = repo / ".cache/vibehelper-install"
+        directory.mkdir(parents=True)
+        for provider in ("codex", "claude"):
+            path = directory / f"{provider}-installation.json"
+            MANAGED.write_installation_tag(repo, provider, source, False)
+            tags.add(json.loads(path.read_text())["tag"])
+            original = path.stat().st_mtime_ns
+            MANAGED.write_installation_tag(repo, provider, quality, True)
+            MANAGED.write_installation_tag(repo, provider, source, False)
+            assert path.stat().st_mtime_ns == original
+        clean = [sys.executable, HELPER, "cleanup", "--provider", "codex"]
+        assert invoke(*clean, "--dry-run", cwd=repo).returncode == 0
+        assert (directory / "codex-installation.json").is_file()
+        assert invoke(*clean, cwd=repo).returncode == 0
+        assert not (directory / "codex-installation.json").exists()
+        assert (directory / "claude-installation.json").is_file()
+    assert len(tags) == 4

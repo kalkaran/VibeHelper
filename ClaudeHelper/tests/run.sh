@@ -44,6 +44,7 @@ run_template_packaging_test() {
 	for required in \
 		ClaudeHelper/templates/skills-lock.json \
 		ClaudeHelper/templates/vibe_scripts/sync-skills.py \
+		ClaudeHelper/templates/vibe_scripts/sync-crg-skills.py \
 		templates/vibe_scripts/ai-quality-wrapper.py \
 		templates/vibe_scripts/agent-check-edited.py \
 		templates/vibe_scripts/agent-verify.sh \
@@ -736,6 +737,7 @@ EOF_BREW
 	cat >"$tmp/bin/uv" <<'EOF_UV'
 #!/usr/bin/env bash
 if [[ "${1:-} ${2:-}" == "tool list" ]]; then printf 'code-review-graph v1.0.0\ngraphifyy v1.0.0\n'; fi
+if [[ "${1:-} ${2:-}" == "tool dir" ]]; then printf '%s/tools\n' "${0%/bin/uv}"; fi
 if [[ "${1:-} ${2:-} ${3:-}" == "tool upgrade code-review-graph" && -n "${CRG_NEXT_VERSION:-}" ]]; then
 	printf '%s\n' "$CRG_NEXT_VERSION" >"$CRG_VERSION_FILE"
 fi
@@ -754,20 +756,10 @@ EOF_RTK
 if [[ "${1:-} ${2:-}" == "plugin list" ]]; then printf 'ponytail@ponytail\n'; fi
 exit 0
 EOF_CLAUDE
-	cat >"$tmp/bin/code-review-graph" <<'EOF_CRG'
-#!/usr/bin/env bash
-if [[ "${1:-}" == "--version" ]]; then
-	if [[ -n "${CRG_VERSION_FILE:-}" ]]; then
-		printf 'code-review-graph %s\n' "$(<"$CRG_VERSION_FILE")"
-	else
-		printf 'code-review-graph 1.0.0\n'
-	fi
-else
-	printf '%s\n' "$*" >>"${CRG_CALLS:?}"
-fi
-exit 0
-EOF_CRG
-	cat >"$tmp/bin/graphify" <<'EOF_GRAPHIFY'
+	python3 "$ROOT/tests/fixtures/crg_tool.py" "$tmp/bin"
+	mkdir -p "$tmp/tools/graphifyy/bin"
+	ln -s "$tmp/tools/graphifyy/bin/graphify" "$tmp/bin/graphify"
+	cat >"$tmp/tools/graphifyy/bin/graphify" <<'EOF_GRAPHIFY'
 #!/usr/bin/env bash
 exit 0
 EOF_GRAPHIFY

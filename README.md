@@ -105,6 +105,19 @@ finds an existing Codex setup, it refreshes its own scripts, hooks, instructions
 and Makefile while preserving shared project files. Ordinary `--force`
 updates skip Context7 setup. They also keep the existing code-review-graph MCP
 configuration unless the code-review-graph package version changes.
+On macOS and WSL, rerunning `bash /path/to/VibeHelper/ClaudeHelper/install.sh`
+also refreshes the four project Claude skills from the code-review-graph executable
+on PATH. This works after a separate package upgrade. The installer records
+the installed skill hashes, backs up replaced files, and reports any unrecognized
+or locally edited copies it preserves. Use `--dry-run` to preview the changes.
+
+Each successful install or rerun prints its installation tag and saves it in
+`.cache/vibehelper-install/codex-installation.json` or
+`.cache/vibehelper-install/claude-installation.json`. The tag combines the
+project's absolute path, provider and installer version. A standalone quality
+installation records its phase version. A later quality-only run preserves an
+existing provider tag. Failed runs and previews keep the previous successful
+tag. Provider cleanup removes its tag.
 
 Both installers configure Chrome DevTools MCP through
 `npx chrome-devtools-mcp@latest`. A correct existing registration is left

@@ -15,6 +15,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -1238,6 +1239,42 @@ def install_usage_tracker(
         print(f"{label} refreshed: {provider}, {len(assets)} assets, {root}")
 
 
+def write_installation_tag(root, provider, source, quality_only):
+    path = safe(root, f".cache/vibehelper-install/{provider}-installation.json")
+    if path is None:
+        raise ValueError("refusing symlinked installation tag")
+    previous = json.loads(path.read_bytes()) if path.exists() else {}
+    if not isinstance(previous, dict):
+        raise TypeError(f"invalid installation tag: {path.name}")
+    if quality_only and previous.get("scope") == "provider":
+        # A standalone quality phase cannot certify a newer bootstrap version.
+        version = previous["version"]
+        scope = "provider"
+    else:
+        text = source.read_text()
+        match = re.search(r'^SCRIPT_VERSION="([^"\n]+)"$', text, re.MULTILINE)
+        if not match:
+            match = re.search(r"^# Version: (\S+)$", text, re.MULTILINE)
+        if not match:
+            raise ValueError(f"missing installer version in {source}")
+        version = match[1]
+        scope = "quality-only" if quality_only else "provider"
+    tag = f"{root}::{provider}@{version}"
+    record = {
+        "tag": tag,
+        "project": str(root),
+        "provider": provider,
+        "version": version,
+        "scope": scope,
+    }
+    if record != previous:
+        with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+            candidate = Path(tmp) / path.name
+            candidate.write_text(json.dumps(record, indent=2) + "\n")
+            candidate.replace(path)
+    print(f"Installation tag: {tag}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -1262,6 +1299,9 @@ def main():
     )
     parser.add_argument("--provider", choices=["codex", "claude"], required=True)
     parser.add_argument("--root", type=Path, default=Path.cwd())
+    parser.add_argument(
+        "--tag-from", type=Path, help="Successful installer phase supplying its version"
+    )
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--hooks-skipped", action="store_true")
@@ -1396,6 +1436,11 @@ def main():
                 "failed: installation transaction is active; wait before previewing cleanup"
             )
         try:
+            tag = safe(
+                root, f".cache/vibehelper-install/{args.provider}-installation.json"
+            )
+            if tag is None:
+                raise ValueError("refusing symlinked installation tag")
             owned = load(receipt)
             preserve_project_files(root, args.provider, owned)
             parents = set()
@@ -1445,6 +1490,8 @@ def main():
                     parent.rmdir()
                 except OSError:
                     pass
+            if not args.dry_run:
+                tag.unlink(missing_ok=True)
             return
         finally:
             if not args.dry_run:
@@ -1649,6 +1696,10 @@ def main():
             raise SystemExit(1)
         configure_markdownlint(root)
         configure_test_verification(root, args.provider)
+        if args.tag_from:
+            write_installation_tag(
+                root, args.provider, args.tag_from, args.quality_only
+            )
     finally:
         before.unlink(missing_ok=True)
         (lock / "run-id").unlink(missing_ok=True)

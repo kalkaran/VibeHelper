@@ -969,7 +969,7 @@ install_crg() {
 			log "code-review-graph package would remain unchanged."
 		fi
 		if [[ "$EXISTING_HELPER_INSTALL" != "1" || "$FRESH_INSTALL" -eq 1 || -z "$crg_version_before" ]]; then
-			log "Would register it: code-review-graph install --platform claude-code --no-hooks --no-instructions -y"
+			log "Would register it: code-review-graph install --platform claude-code --no-hooks --no-instructions -y --no-skills"
 		elif [[ "$REFRESH_TOOLS" -eq 1 ]]; then
 			if uv_tool_installed code-review-graph || pipx_package_installed code-review-graph; then
 				log "Would register code-review-graph only if its version changes during the upgrade."
@@ -978,6 +978,11 @@ install_crg() {
 			fi
 		else
 			log "Would keep the existing code-review-graph Claude Code MCP configuration."
+		fi
+		if command -v code-review-graph >/dev/null 2>&1; then
+			python3 "$TEMPLATE_ROOT/vibe_scripts/sync-crg-skills.py" --dry-run || record_failure "code-review-graph companion preview failed."
+		else
+			log "Would install the code-review-graph Claude companion skills."
 		fi
 		[[ "$RUN_CRG_BUILD" -eq 1 ]] && log "Would build the code-review-graph index for this repo."
 		return 0
@@ -1004,10 +1009,11 @@ install_crg() {
 	if command -v code-review-graph >/dev/null 2>&1; then
 		if [[ "$EXISTING_HELPER_INSTALL" != "1" || "$FRESH_INSTALL" -eq 1 || (-n "$crg_version_after" && "$crg_version_before" != "$crg_version_after") ]]; then
 			log "Registering code-review-graph for Claude Code."
-			code-review-graph install --platform claude-code --no-hooks --no-instructions -y || record_failure "code-review-graph Claude Code registration failed."
+			code-review-graph install --platform claude-code --no-hooks --no-instructions -y --no-skills || record_failure "code-review-graph Claude Code registration failed."
 		else
 			log "code-review-graph package unchanged; keeping the existing Claude Code MCP configuration."
 		fi
+		python3 "$TEMPLATE_ROOT/vibe_scripts/sync-crg-skills.py" || record_failure "code-review-graph companion refresh failed."
 		if [[ "$RUN_CRG_BUILD" -eq 1 ]]; then
 			log "Building code-review-graph index for this repo."
 			code-review-graph build || record_failure "code-review-graph build failed."
@@ -2775,6 +2781,7 @@ OMNIROUTE_DOC
 finish_managed_lifecycle() {
 	local result="$1"
 	trap - EXIT
+	[[ "$result" != "0" ]] || MANAGED_FLAGS+=(--tag-from "$INSTALLER_DIR/part1.sh")
 	if [[ "${#MANAGED_FLAGS[@]}" -gt 0 ]]; then
 		python3 "$MANAGED_ASSET" finish --provider claude --run-id "$$" "${MANAGED_FLAGS[@]}" || result=1
 	else

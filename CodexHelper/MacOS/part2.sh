@@ -216,6 +216,7 @@ install_runtime_assets() {
 finish_managed_lifecycle() {
 	local result="$1"
 	trap - EXIT
+	[[ "$result" != "0" ]] || MANAGED_FLAGS+=(--tag-from "$INSTALLER_DIR/part2.sh")
 	if [[ "${#MANAGED_FLAGS[@]}" -gt 0 ]]; then
 		python3 "$MANAGED_ASSET" finish --provider codex --run-id "$$" "${MANAGED_FLAGS[@]}" || result=1
 	else
