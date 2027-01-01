@@ -513,7 +513,7 @@ def adapter_summary(
         ]
         return render_native(summary, diagnostics, residue, max_lines), None
 
-    if adapter == "generic":
+    if adapter in {"generic", "impeccable"}:
         return None, None
     return None, f"unknown adapter {adapter!r}"
 
@@ -698,9 +698,14 @@ def run_quality(
         failure
         or code < 0
         or code in (124, 125, 126, 127)
-        or re.search(
-            r"(?i)(command not found|permission denied|no such file or directory|no module named|could not resolve|ENOTFOUND|unauthorized|authentication failed|Traceback \(most recent call last\))",
-            text,
+        or (adapter == "impeccable" and code not in (0, 2))
+        or (
+            # Impeccable quotes filenames and UI text, which may contain these phrases.
+            adapter != "impeccable"
+            and re.search(
+                r"(?i)(command not found|permission denied|no such file or directory|no module named|could not resolve|ENOTFOUND|unauthorized|authentication failed|Traceback \(most recent call last\))",
+                text,
+            )
         )
         or (adapter in NATIVE_ADAPTERS and fallback)
         or (code != 0 and not text.strip())

@@ -455,12 +455,34 @@ def review_design(root: Path, paths: list[str], state: dict, remaining: float):
         [*executable, "detect", *selected],
         cwd=root,
         label="UI design review",
+        adapter="impeccable",
         timeout=min(remaining - 1, 30),
         max_lines=25,
     )
     if value["status"] == "passed":
         reviewed.update({name: current[name] for name in selected})
+    value["files"] = selected
     return value
+
+
+def design_stop_message(root: Path, checks: dict, review: dict, evidence: Path) -> str:
+    lines = []
+    if review["status"] != "passed":
+        notice = "Design check failed to run."
+        if review["status"] == "findings":
+            files = review["files"]
+            notice = "Design findings."
+            if len(files) == 1 and files[0].isprintable() and len(files[0]) <= 160:
+                notice = f"Design finding in {files[0]}."
+        log = Path(review["log"]) if review.get("log") else evidence
+        lines.append(f"{notice} Log: {log.relative_to(root)}")
+    if checks["status"] != "passed" and not checks.get("explicitly_skipped"):
+        lines.append(
+            QUALITY.render_result(
+                checks | {"evidence": str(evidence.relative_to(root))}, 10
+            )
+        )
+    return "\n".join(lines)
 
 
 def merge_review(value: dict, review: dict | None) -> dict:
@@ -493,7 +515,13 @@ def merge_review(value: dict, review: dict | None) -> dict:
 
 
 def response(
-    provider: str, event: str, value: dict, attempts: int = 0, *, repeated=False
+    provider: str,
+    event: str,
+    value: dict,
+    attempts: int = 0,
+    *,
+    repeated=False,
+    stop_message=None,
 ) -> dict:
     ensure_helpers()
     if value.get("explicitly_skipped"):
@@ -508,7 +536,9 @@ def response(
             "stopReason": "BLOCKED — unchanged quality findings.",
         }
     else:
-        message = QUALITY.bound_output(QUALITY.render_result(value, 12), 12, 2048)
+        message = QUALITY.bound_output(
+            stop_message or QUALITY.render_result(value, 12), 12, 2048
+        )
     if event == "Stop":
         return {"decision": "block", "reason": message}
     return {
@@ -807,13 +837,17 @@ def handle(root: Path, provider: str, event: str, payload: dict) -> dict:
                 selected,
                 timeout=max(1, min(45, 55 - (time.monotonic() - started))),
             )
+        evidence_dir = cache / "results"
+        evidence_dir.mkdir(exist_ok=True)
+        evidence = evidence_dir / (key + f"-{time.time_ns()}.json")
+        stop_message = None
         if design_paths:
-            value = merge_review(
-                value,
-                review_design(
-                    root, design_paths, state, 55 - (time.monotonic() - started)
-                ),
+            review = review_design(
+                root, design_paths, state, 55 - (time.monotonic() - started)
             )
+            if review:
+                stop_message = design_stop_message(root, value, review, evidence)
+                value = merge_review(value, review)
         if baseline_missing and event == "Stop":
             # A skipped path cannot establish which files changed this session.
             value.pop("explicitly_skipped", None)
@@ -823,9 +857,10 @@ def handle(root: Path, provider: str, event: str, payload: dict) -> dict:
                 0,
                 "SessionStart baseline is missing; shell changes remain unverified. Start a new session and verify explicitly.",
             )
-        evidence_dir = cache / "results"
-        evidence_dir.mkdir(exist_ok=True)
-        evidence = evidence_dir / (key + f"-{time.time_ns()}.json")
+            if stop_message is not None:
+                stop_message = "\n".join(
+                    filter(None, (stop_message, value["summary"][0]))
+                )
         value["evidence"] = str(evidence.relative_to(root))
         QUALITY.save_summary(value, root=root, max_lines=22)
         signature = (
@@ -864,7 +899,7 @@ def handle(root: Path, provider: str, event: str, payload: dict) -> dict:
         )
         # Keep full findings available even when repeated messages are compact.
         evidence.write_text(json.dumps(value), encoding="utf-8")
-        result = response(provider, event, value, attempts)
+        result = response(provider, event, value, attempts, stop_message=stop_message)
         if event == "Stop":
             if value["status"] != "passed" and not value.get("explicitly_skipped"):
                 state["blocked_inputs"] = inputs

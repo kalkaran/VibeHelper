@@ -162,13 +162,80 @@ def test_design_failure_blocks_without_repeated_detector_runs(
 
     monkeypatch.setattr(HOOK.QUALITY, "run_quality", run)
     result = HOOK.handle(project, "codex", "Stop", payload)
-    assert result["decision"] == "block" and "UI design review" in result["reason"]
+    notice = (
+        "Design finding in page.html."
+        if status == "findings"
+        else "Design check failed to run."
+    )
+    message, log = result["reason"].split(" Log: ")
+    assert result["decision"] == "block" and message == notice
+    assert not Path(log).is_absolute()
+    assert "review failed" in json.loads((project / log).read_text())["summary"]
     result = HOOK.handle(project, "codex", "Stop", payload)
     assert result == {
         "continue": False,
         "stopReason": "BLOCKED — unchanged quality findings.",
     }
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("provider", ["codex", "claude"])
+@pytest.mark.parametrize("code", [0, 1, 2])
+def test_design_stop_notice_uses_real_exit_and_log(
+    project, monkeypatch, provider, code
+):
+    detector = project / "detector"
+    output = "Detector error" if code == 1 else "Checked Unauthorized.html"
+    detector.write_text(f"#!/bin/sh\necho '{output}'\nexit {code}\n")
+    detector.chmod(0o755)
+    monkeypatch.setattr(
+        HOOK.CHECKER, "local_impeccable_command", lambda root: [str(detector)]
+    )
+    payload = {"session_id": "notice"}
+    HOOK.handle(project, provider, "SessionStart", payload)
+    for name in ("Page.html", "Unauthorized.html"):
+        (project / name).write_text("<p>Contact preferences</p>")
+    reply = HOOK.handle(project, provider, "Stop", payload)
+    evidence = next((project / ".cache/quality-sessions/results").glob("*.json"))
+    assert (
+        json.loads(evidence.read_text())["status"]
+        == {0: "passed", 1: "tool_failure", 2: "findings"}[code]
+    )
+    if code == 0:
+        assert reply == {}
+        return
+    assert reply["decision"] == "block"
+    message, log = reply["reason"].split(" Log: ")
+    assert message == (
+        "Design findings." if code == 2 else "Design check failed to run."
+    )
+    assert log.startswith(".cache/ai-quality/") and "\n" not in log
+    assert output in (project / log).read_text()
+
+
+def test_design_notice_preserves_independent_lint_failure(project, monkeypatch):
+    monkeypatch.setattr(
+        HOOK.CHECKER,
+        "check_files",
+        lambda *a, **kw: HOOK.QUALITY.result(
+            "findings", "lint", ["Page.html:1: lint failure"]
+        ),
+    )
+    monkeypatch.setattr(
+        HOOK.QUALITY,
+        "run_quality",
+        lambda *a, **kw: HOOK.QUALITY.result(
+            "findings", "UI design review", ["Verbose design explanation"]
+        ),
+    )
+    payload = {"session_id": "mixed"}
+    HOOK.handle(project, "codex", "SessionStart", payload)
+    (project / "Page.html").write_text("<p>Contact preferences</p>")
+    reply = HOOK.handle(project, "codex", "Stop", payload)
+    assert reply["decision"] == "block"
+    assert "Design finding in Page.html." in reply["reason"]
+    assert "Page.html:1: lint failure" in reply["reason"]
+    assert "Verbose design explanation" not in reply["reason"]
 
 
 @pytest.mark.parametrize(
@@ -245,10 +312,9 @@ def test_missing_detector_only_blocks_real_design_changes(project, monkeypatch):
     # Resuming the same session must not reset the design baseline.
     HOOK.handle(project, "codex", "SessionStart", payload)
     result = HOOK.handle(project, "codex", "Stop", payload)
-    assert (
-        result["decision"] == "block"
-        and "Impeccable is unavailable" in result["reason"]
-    )
+    message, log = result["reason"].split(" Log: ")
+    assert result["decision"] == "block" and message == "Design check failed to run."
+    assert "Impeccable is unavailable" in (project / log).read_text()
 
 
 @pytest.mark.parametrize("options", [{"enabled": False}, {"consent": "declined"}])

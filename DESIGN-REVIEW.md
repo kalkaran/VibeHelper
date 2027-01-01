@@ -16,7 +16,11 @@ files and unchanged pre-session UI files do not trigger review.
 Impeccable's local detector runs only for changed design fingerprints. A pass is
 reused until the design or review settings change. Findings and unavailable
 required checks block completion; repeated unchanged failures reuse saved
-evidence. Full logs remain on disk and hook excerpts stay within 12 lines/2 KiB.
+evidence. A clean Stop sends no design message to the agent. A finding or
+detector error sends one short notice with a project-relative log path. The
+notice names the file when the detector scanned a single file with a short,
+printable name. Independent lint failures still appear. The full detector
+output stays on disk.
 An explicit controlled check invalidates a cached failure after tool repairs.
 
 Design review still applies when a file has no applicable language linter.
